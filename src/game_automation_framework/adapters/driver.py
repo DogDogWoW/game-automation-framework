@@ -94,6 +94,22 @@ def component_scope(config, session, info):
             "protocol_version": f"{protocol['major']}.{protocol['minor']}.0"}
 
 
+def _check_protocol(session, info):
+    # Compare the wire version, independent of product releases and optional metadata.
+    def version(value):
+        if isinstance(value, dict):
+            pair = value.get("major"), value.get("minor")
+            if all(type(n) is int and n >= 0 for n in pair):
+                return pair
+        return None
+
+    if version(session.get("apiVersion")) != version(_VERSION):
+        raise ApiFault("VERSION_MISMATCH", "Agent API 1.2 is required")
+    native = version(session.get("driverApiVersion"))
+    if native is None or native != version(info.get("api")):
+        raise ApiFault("VERSION_MISMATCH", "native handshake driver API does not match")
+
+
 def _negotiated_info(session, info):
     """Only advertise what the same instance reported on both discovery calls."""
     result = dict(info)
@@ -501,10 +517,7 @@ class DriverAdapter:
                                 subscription.mark_gap(name, "native_session_lost")
                         session = await connection.call("session.open", {"apiVersions": [_VERSION]}, deadline)
                     info = await connection.call("info", {}, deadline)
-                    if session.get("apiVersion") != _VERSION:
-                        raise ApiFault("VERSION_MISMATCH", "Agent API 1.2 is required")
-                    if not isinstance(session.get("driverApiVersion"), dict) or session["driverApiVersion"] != info.get("api"):
-                        raise ApiFault("VERSION_MISMATCH", "native handshake driver API does not match")
+                    _check_protocol(session, info)
                     instance = session.get("instanceId")
                     if not isinstance(instance, str) or not instance:
                         raise ApiFault("SOURCE_UNAVAILABLE", "driver did not identify its instance")
