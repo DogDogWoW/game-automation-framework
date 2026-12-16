@@ -19,7 +19,11 @@ async def _call(options: argparse.Namespace, params: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="game-automation")
+    from ..distribution.cli import COMMANDS, main as manage
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in COMMANDS:
+        return manage(argv)
+    parser = argparse.ArgumentParser(prog="game-automation", epilog="本地管理 " + ", ".join(COMMANDS))
     parser.add_argument("--endpoint-file", type=Path, help="Runtime 描述文件")
     parser.add_argument("--skill-dir", type=Path, help="本次选用的已安装 Skill 目录")
     subcommands = parser.add_subparsers(dest="command", required=True)

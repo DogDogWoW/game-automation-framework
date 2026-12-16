@@ -1,0 +1,76 @@
+name: Release integration
+on:
+  workflow_call:
+  schedule:
+    - cron: "19 * * * *"
+  workflow_dispatch:
+    inputs:
+      report:
+        description: "已签名的雾神只读摘要 JSON"
+        type: string
+        required: false
+      retry:
+        description: "重新执行联测"
+        type: boolean
+        default: false
+
+permissions: {}
+concurrency:
+  group: integration-catalog
+  cancel-in-progress: false
+
+jobs:
+  exercise:
+    if: github.ref == 'refs/heads/master' || (github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v'))
+    runs-on: windows-2025
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      promote: ${{ steps.check.outputs.promote }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - run: python -m pip install cryptography==51.0.1
+      - name: Verify releases and exercise public interfaces
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_ONLY_PUBLIC_KEY: ${{ vars.READ_ONLY_PUBLIC_KEY }}
+          READ_ONLY_HOST_SHA256: ${{ vars.READ_ONLY_HOST_SHA256 }}
+          READ_ONLY_REPORT: ${{ inputs.report }}
+          RETRY: ${{ inputs.retry }}
+        run: |
+          $dest = "$env:RUNNER_TEMP/catalog"
+          $remote = "https://github.com/$env:GITHUB_REPOSITORY.git"
+          $ref = git ls-remote $remote refs/heads/catalog
+          if ($LASTEXITCODE) { throw 'Catalog discovery failed' }
+          if ($ref) {
+            git clone --depth 1 -b catalog --single-branch $remote $dest
+            if ($LASTEXITCODE) { throw 'Cannot read catalog' }
+          } else {
+            git init -b catalog $dest
+          }
+          $options = @()
+          if ($env:RETRY -eq 'true') { $options += '--retry' }
+          python scripts/integration.py --catalog $dest @options
+          if ($LASTEXITCODE) { throw 'Integration failed, preserving previous catalog' }
+          if (git -C $dest status --porcelain) { 'promote=true' >> $env:GITHUB_OUTPUT }
+      - if: steps.check.outputs.promote == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: verified-catalog
+          path: ${{ runner.temp }}/catalog
+          if-no-files-found: error
+  promote:
+    needs: exercise
+    if: needs.exercise.outputs.promote == 'true'
+    uses: ./.github/workflows/catalog.yml
+    permissions:
+      contents: write

@@ -1,0 +1,42 @@
+name: Promote verified combinations
+on:
+  workflow_call:
+permissions: {}
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: verified-catalog
+          path: candidate
+      - name: Write catalog branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f candidate/index.json
+          if find candidate -type f ! -name '*.json' | grep -q .; then exit 1; fi
+          gh auth setup-git
+          remote="https://github.com/$GITHUB_REPOSITORY.git"
+          if git ls-remote --exit-code "$remote" refs/heads/catalog; then
+            git clone --single-branch --branch catalog "$remote" published
+          else
+            git init -b catalog published
+            git -C published remote add origin "$remote"
+          fi
+          for file in published/combinations/*.json; do
+            if test -f "$file"; then cmp "$file" "candidate/combinations/$(basename "$file")"; fi
+          done
+          rsync -a --delete --exclude=.git/ candidate/ published/
+          cd published
+          git config user.name deadbeef
+          git config user.email contributors@example.invalid
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "更新配套验收记录 $GITHUB_RUN_ID"
+            git push origin HEAD:refs/heads/catalog
+          fi

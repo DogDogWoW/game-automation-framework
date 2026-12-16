@@ -4,6 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 license = "AGPL-3.0-only"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 name = "game-automation-framework"
 readme = "README.md"
 version = "0.1.0"

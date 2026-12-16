@@ -1,0 +1,37 @@
+
+name: Python CI
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          architecture: x64
+
+      - name: Check repository and architecture
+        run: |
+          ./scripts/check-repository.ps1
+          ./scripts/check-architecture.ps1
+      - name: Install source test dependencies
+        run: python -m pip install -c requirements.lock ".[test]"
+      - name: Test public interfaces and release changes
+        run: python -m pytest -q tests/test_entrypoints.py tests/test_driver_contract.py tests/test_knowledge_provider.py tests/test_version_factory.py tests/test_signal_garden.py tests/test_distribution.py tests/test_external.py tests/test_catalog.py
+
+      - name: Install build tools
+        run: python -m pip install setuptools==80.9.0 wheel==0.48.0
+      - name: Build and inspect artifacts
+        run: python scripts/release.py build --output "$env:RUNNER_TEMP/dist" --worktree
+      - name: Install wheel and sdist in separate clean environments
+        run: ./scripts/check-release-install.ps1 -Dist "$env:RUNNER_TEMP/dist"

@@ -1,0 +1,136 @@
+
+name: Software release
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+concurrency:
+  group: software-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      artifact: ${{ steps.artifact.outputs.name }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+          architecture: x64
+      - name: Verify protected version tag
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -or $env:REF_PROTECTED -ne 'true') {
+            throw 'Software releases require a protected version tag'
+          }
+      - name: Check source branch
+        run: |
+          git merge-base --is-ancestor HEAD origin/master
+          if ($LASTEXITCODE -ne 0) { throw 'The release tag must point to a commit on master' }
+
+      - name: Check repository and architecture
+        run: |
+          ./scripts/check-repository.ps1
+          ./scripts/check-architecture.ps1
+
+      - name: Install build tools
+        run: python -m pip install setuptools==80.9.0 wheel==0.48.0
+      - name: Build and inspect artifacts
+        run: python scripts/release.py build --output "$env:RUNNER_TEMP/dist" --repository "$env:GITHUB_REPOSITORY"
+      - name: Install wheel and sdist in separate clean environments
+        run: ./scripts/check-release-install.ps1 -Dist "$env:RUNNER_TEMP/dist"
+      - id: artifact
+        shell: pwsh
+        run: '"name=release-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT'
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.artifact.outputs.name }}
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error
+
+  attest:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: dist
+      - id: provenance
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: dist/*
+      - name: Verify signed build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          for file in dist/*; do
+            gh attestation verify "$file" --bundle "$PROVENANCE_BUNDLE" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
+          done
+
+  pypi:
+    needs: [build, attest]
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/project/game-automation-framework/
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: release
+      - name: Select tested Python archives
+        run: |
+          mkdir dist
+          cp release/*.whl release/*.tar.gz dist/
+      - uses: pypa/gh-action-pypi-publish@cef221092ed1bacb1cc03d23a2d87d1d172e277b # v1.14.0
+        with:
+          packages-dir: dist
+          skip-existing: true
+
+  github:
+    needs: [build, pypi]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.11"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/dist
+      - name: Verify PyPI file digests
+        run: python scripts/release.py verify-pypi --output "$RUNNER_TEMP/dist"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" "$RUNNER_TEMP"/dist/* --verify-tag --notes "Windows x64 · Python 3.11 · See the release manifest and SHA256SUMS for verified assets."
+
+  integration:
+    needs: github
+    uses: ./.github/workflows/integration.yml
+    permissions:
+      contents: write
+      attestations: read

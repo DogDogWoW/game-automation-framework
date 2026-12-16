@@ -108,7 +108,7 @@ flowchart TB
 
 | 适配 | 用途 | 验证范围 |
 | --- | --- | --- |
-| [S9A5 · 雾神版本](docs/版本适配/S9A5/接入指南.md) | 角色、背包、穿戴、任务、副本等场景 | 版本工厂和模拟场景测试，未做本批实机业务回归 |
+| [S9A5 · 雾神版本](docs/版本适配/S9A5/接入指南.md) | 角色、背包、穿戴、任务、副本等场景 | 版本工厂和模拟场景测试。候选插件已在隔离客户端完成只读联测，业务动作未做实机验收 |
 | [Mock](docs/快速开始.md) | 在本机练习目标发现、行为提交、结果查询和复位 | 使用配套 Driver 的模拟实例联调 |
 | [Signal Garden · 信号花园](docs/使用指南/信号花园.md) | 独立游戏包与本机 TCP 后端示例 | 验证灯光控制和状态读回 |
 
@@ -116,29 +116,21 @@ Driver 与 Framework 的适配范围分别维护。接入其他版本前，需�
 
 ## 快速开始
 
-准备 Windows x64、PowerShell 7.3 及以上版本、Python 3.11 及以上版本。构建 Mock 还需要 Rust MSVC 工具链、Visual Studio C++ 构建工具和 Windows SDK。将 [Driver 仓库](https://github.com/DogDogWoW/game-client-driver) 放在本仓库的同级目录。
-
-在 Framework 根目录打开 PowerShell，先安装到独立环境。首次安装和编译通常需要联网。
+使用 Windows x64 和 Python 3.11。项目正式发布到 PyPI 且首个 Mock 推荐配套通过验收后，在测试项目目录执行以下命令。
 
 ```powershell
-$work = Join-Path $env:TEMP ("game-automation-" + [guid]::NewGuid())
-python -m venv "$work/venv"
-$python = "$work/venv/Scripts/python.exe"
-& $python -m pip install -r requirements.lock .
-& "$work/venv/Scripts/game-automation.exe" start_behavior --schema
+python -m pip install game-automation-framework
+game-automation init
+game-automation sync
+game-automation doctor
+game-automation start
+game-automation list_targets
+game-automation stop
 ```
 
-构建配套的 Mock 和命令行工具，然后运行[背包窗口回归示例](examples/mock-regression.ps1)。
+默认环境只需要 Framework、预编译 Driver CLI 和 Mock。知识服务可按项目启用。当前发布候选可通过[离线产物](docs/使用指南/组件安装与更新.md#离线候选演练)演练安装。连接真实测试副本时，参阅[雾神版本接入](docs/版本适配/S9A5/接入指南.md)。
 
-```powershell
-$env:CARGO_TARGET_DIR = "$work/target"
-cargo build --locked --manifest-path ../game-client-driver/Cargo.toml -p driver-mock -p game-driverctl
-pwsh -NoProfile -File ./examples/mock-regression.ps1 -Python $python -DriverBin "$work/target/debug"
-```
-
-示例启动专用 Mock 与 Runtime，选择虚构角色进城，再通过 Framework 打开和关闭背包。两次独立查询应分别读到 **1 个和 0 个可见背包窗口**，两次运行的模型调用次数均为 0。脚本结束时清理本轮 Mock 和 Runtime，运行资料留在脚本输出的临时目录。
-
-[逐步了解示例](docs/快速开始.md) · [连接已有实例](docs/使用指南/配置与部署.md) · [接入 Agent](docs/使用指南/智能体接入.md) · [查看运行证据](docs/测试与诊断/运行诊断.md)
+[快速开始](docs/快速开始.md) · [项目环境与组件更新](docs/使用指南/组件安装与更新.md) · [接入 Agent](docs/使用指南/智能体接入.md)
 
 ## 多版本扩展与后续计划
 
@@ -152,7 +144,7 @@ pwsh -NoProfile -File ./examples/mock-regression.ps1 -Python $python -DriverBin 
 
 ## 参与开发
 
-[贡献指南](CONTRIBUTING.md) · [开发约定](AGENTS.md) · [检查与知识导出](docs/测试与诊断/检查与知识导出.md) · [安全报告](SECURITY.md)
+[贡献指南](CONTRIBUTING.md) · [开发约定](AGENTS.md) · [源码构建与回归示例](docs/扩展开发/源码构建与回归示例.md) · [检查与知识导出](docs/测试与诊断/检查与知识导出.md) · [安全报告](SECURITY.md)
 
 ## 开源许可
 

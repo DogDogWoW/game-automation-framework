@@ -46,6 +46,9 @@ class RuntimeClient:
     async def call(self, name: str, params: dict) -> dict:
         params = validate_request(name, params)
         endpoint_file = self.endpoint_file or os.environ.get("GAME_AUTOMATION_ENDPOINT_FILE")
+        if not endpoint_file and Path("automation.toml").is_file():
+            from ..distribution.services import endpoint
+            endpoint_file = endpoint()
         if not endpoint_file:
             raise ConnectionFailure("请用 --endpoint-file 或 GAME_AUTOMATION_ENDPOINT_FILE 指定 Runtime 描述文件")
         try:
