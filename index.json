@@ -6,6 +6,12 @@
         "0.1.0": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536"
       }
     },
+    "s9a5": {
+      "latest": "53d29b37a0f821cc52a5700c3e5de33b1b9e0992c14a7bdbcb4471d3869db83e",
+      "versions": {
+        "0.1.0": "53d29b37a0f821cc52a5700c3e5de33b1b9e0992c14a7bdbcb4471d3869db83e"
+      }
+    },
     "signal-garden": {
       "latest": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84",
       "versions": {
