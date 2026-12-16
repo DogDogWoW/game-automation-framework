@@ -172,7 +172,8 @@ def deployment_provenance(config_sha256):
             pass
     skill_sha256 = None
     try:
-        skill = root / "skills" / "game-automation-framework" / "SKILL.md"
+        from .skill import BUNDLED_SKILL
+        skill = BUNDLED_SKILL / "SKILL.md"
         skill_sha256 = hashlib.sha256(skill.read_bytes()).hexdigest()
     except OSError:
         pass

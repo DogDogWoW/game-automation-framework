@@ -199,3 +199,33 @@ def test_lock_write_failure_does_not_destroy_previous_lock(project, monkeypatch)
     project("update", "driver", "--offline", "--manifest", release("2.7.0"), fail=True)
     assert environment.PREVIOUS.read_bytes() == previous
     assert environment.LOCK.read_bytes() == active
+
+
+def test_bundled_skill_export(tmp_path, monkeypatch, capsys):
+    from game_automation_framework.bootstrap import deployment_provenance
+    from hashlib import sha256
+
+    monkeypatch.chdir(tmp_path)
+    assert main(["skill", "--json"]) == 0
+    source = Path(json.loads(capsys.readouterr().out)["data"]["path"])
+    digest = sha256((source / "SKILL.md").read_bytes()).hexdigest()
+    assert deployment_provenance("test")["skill"]["bundled_sha256"] == digest
+    args = ["skill", "--output", "agent", "--json"]
+    assert main([*args, "--dry-run"]) == 0
+    assert not Path("agent").exists()
+    with monkeypatch.context() as failure:
+        def interrupted(*args):
+            raise OSError("export interrupted")
+
+        failure.setattr(Path, "rename", interrupted)
+        assert main(args) == 2
+    assert not list(Path("agent").iterdir())
+    assert main(args) == 0
+    target = Path("agent/game-automation-framework")
+    assert (target / "knowledge.toml").is_file()
+    assert len(list((target / "references").glob("*.md"))) == 2
+    page = target / "SKILL.md"
+    page.write_text("custom", encoding="utf-8")
+    assert main(args) == 2
+    assert page.read_text(encoding="utf-8") == "custom"
+    assert not Path(".automation").exists()

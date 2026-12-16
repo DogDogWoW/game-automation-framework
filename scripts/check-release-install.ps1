@@ -24,6 +24,19 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$kind install failed" }
         & $interpreter -m pip check
         if ($LASTEXITCODE -ne 0) { throw "$kind dependency check failed" }
+        $skills = Join-Path $work "$kind-skills"
+        & (Join-Path $venv 'Scripts/game-automation.exe') skill --output $skills
+        if ($LASTEXITCODE -ne 0) { throw "$kind Skill export failed" }
+        & (Join-Path $venv 'Scripts/game-automation.exe') skill --output $skills
+        if ($LASTEXITCODE -ne 0) { throw "$kind repeat Skill export failed" }
+        $expected = Join-Path $PSScriptRoot '../skills/game-automation-framework'
+        foreach ($file in Get-ChildItem -LiteralPath $expected -File -Recurse) {
+            $relative = [IO.Path]::GetRelativePath($expected, $file.FullName)
+            $copy = Join-Path $skills "game-automation-framework/$relative"
+            if ((Get-FileHash -LiteralPath $copy).Hash -ne (Get-FileHash -LiteralPath $file.FullName).Hash) {
+                throw "$kind Skill differs from source"
+            }
+        }
         & (Join-Path $venv 'Scripts/game-automation.exe') list_targets --schema
         if ($LASTEXITCODE -ne 0) { throw "$kind installed package smoke test failed" }
     }

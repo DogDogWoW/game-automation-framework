@@ -132,6 +132,17 @@ game-automation stop
 
 [快速开始](docs/快速开始.md) · [项目环境与组件更新](docs/使用指南/组件安装与更新.md) · [接入 Agent](docs/使用指南/智能体接入.md)
 
+## Agent Skill
+
+安装包内附[中文 Skill](skills/game-automation-framework/SKILL.md)，供 Agent 进行目标发现、回归执行和证据核对。以下命令先显示内置路径，再导出到支持项目级技能的宿主目录。
+
+```powershell
+game-automation skill
+game-automation skill --output .agents/skills
+```
+
+可以把 `.agents/skills` 换成宿主使用的父目录。导出会创建 `game-automation-framework` 子目录，遇到同名但内容不同的文件时停止。安装 Python 包本身不会更改宿主配置。
+
 ## 多版本扩展与后续计划
 
 我们希望熟悉不同版本的开发者可以在同一套接口下维护各自的适配。只要一个场景的业务目标和验证方式相同，就可以共享用例，把版本间的字段、能力和操作差异留在版本包中。

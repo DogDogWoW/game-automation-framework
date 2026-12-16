@@ -19,6 +19,7 @@ import tempfile
 import time
 import tomllib
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import urlopen
 import zipfile
 
@@ -95,6 +96,27 @@ def normalize_sdist(path: Path, epoch: int) -> None:
     tmp.replace(path)
 
 
+def prepare_readme(source: Path, repository: str, tag: str) -> None:
+    """Resolve repository links for PyPI in the staged source only."""
+    def resolve(match):
+        url = urlsplit(match[1])
+        if url.scheme or url.netloc or not url.path:
+            return match[0]
+        path = safe_path(unquote(url.path))
+        if not (source / path).is_file():
+            raise ValueError(f"Missing README target: {path}")
+        target = f"https://github.com/{repository}/blob/{tag}/{quote(path.as_posix())}"
+        if url.query:
+            target += "?" + url.query
+        if url.fragment:
+            target += "#" + quote(unquote(url.fragment))
+        return "](" + target + ")"
+
+    readme = source / "README.md"
+    text = re.sub(r"\]\(([^)\s]+)\)", resolve, readme.read_text(encoding="utf-8"))
+    readme.write_text(text, encoding="utf-8", newline="\n")
+
+
 def build(output: Path, worktree: bool, repository: str) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
         raise ValueError("Invalid source repository")
@@ -124,6 +146,7 @@ def build(output: Path, worktree: bool, repository: str) -> None:
                 os.environ.get("GITHUB_REF_TYPE") != "tag" or event_tag != tag
             ):
                 raise ValueError(f"Expected a tag event for {tag}")
+        prepare_readme(source, repository, tag)
         env = {**os.environ, "SOURCE_DATE_EPOCH": str(epoch)}
         env.pop("PYTHONPATH", None)
         subprocess.run(
@@ -189,6 +212,9 @@ def inspect_archive(path: Path) -> None:
             ".pdb", ".pyc", ".log", ".sqlite", ".sqlite3",
         }:
             raise ValueError(f"Unpublishable file: {name}")
+        if name.endswith((".dist-info/METADATA", "/PKG-INFO")):
+            if re.search(rb"\]\((?!https?://|#)[^)]+\)", data):
+                raise ValueError(f"Relative link in published description: {name}")
         if any(needle in data.lower() for needle in needles):
             raise ValueError(f"Local path in {path.name}: {name}")
 
@@ -229,6 +255,13 @@ def verify(output: Path, *, official: bool) -> dict:
         if path.stat().st_size != item["size"] or digest(path) != item["sha256"]:
             raise ValueError(f"Asset digest mismatch: {name}")
         inspect_archive(path)
+        if item["id"] == "knowledge":
+            from export_knowledge import document_links
+            with zipfile.ZipFile(path) as archive:
+                names = set(archive.namelist())
+                for document in names:
+                    if document.endswith(".md"):
+                        document_links(document, archive.read(document), names)
         files.append(path)
     expected_sums = "".join(f"{digest(file)}  {file.name}\n" for file in sorted(files))
     if (output / "SHA256SUMS").read_text(encoding="utf-8") != expected_sums:

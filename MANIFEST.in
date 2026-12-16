@@ -1,0 +1,3 @@
+include skills/game-automation-framework/SKILL.md
+include skills/game-automation-framework/knowledge.toml
+include skills/game-automation-framework/references/*.md

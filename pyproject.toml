@@ -29,6 +29,10 @@ loopback-tcp = "game_automation_framework.adapters.loopback_tcp:create_backend"
 [project.entry-points."game_automation_framework.game_packages"]
 signal_garden = "game_automation_framework.game_packages.signal_garden"
 
+[project.urls]
+Repository = "https://github.com/DogDogWoW/game-automation-framework"
+Issues = "https://github.com/DogDogWoW/game-automation-framework/issues"
+
 [project.optional-dependencies]
 test = ["pytest==9.0.2", "pywin32==311; sys_platform == 'win32'"]
 

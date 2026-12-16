@@ -18,7 +18,7 @@ from . import services
 
 GROUPS = {"driver": ("list", "install", "inspect", "remove"), "client": ("add", "list", "setup", "inspect", "restore"),
           "knowledge": ("status", "list", "search", "update", "rollback"), "mcp": ("config",)}
-COMMANDS = ("init", "sync", "doctor", "version", "status", "start", "stop", "update", "rollback", *GROUPS)
+COMMANDS = ("skill", "init", "sync", "doctor", "version", "status", "start", "stop", "update", "rollback", *GROUPS)
 MUTATING = {"init", "sync", "start", "stop", "update", "rollback", "install", "remove", "add", "setup", "restore"}
 
 
@@ -36,6 +36,9 @@ def parser_for(command, operation):
     parser.set_defaults(command=command, operation=operation, dry_run=False, locked=False, change=None,
                         allow_compatible=False, with_knowledge=False, catalog=None, offline=False,
                         asset_dir=[], manifest=[], wheelhouse=None)
+    if command == "skill":
+        parser.add_argument("--output", type=Path, help="将内置 Skill 导出到指定父目录")
+        parser.add_argument("--dry-run", action="store_true")
     if op in MUTATING:
         parser.add_argument("--dry-run", action="store_true")
     if op == "init":
@@ -76,6 +79,9 @@ def parser_for(command, operation):
 
 def handle(args):
     cmd, op = args.command, args.operation or args.command
+    if cmd == "skill":
+        from ..skill import skill
+        return skill(args.output, args.dry_run)
     if cmd == "init":
         return init(args)
     if cmd == "client":
