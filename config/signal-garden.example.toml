@@ -1,0 +1,26 @@
+config_version = "1.0"
+
+[machine]
+# 默认使用当前目录的 .local/resident
+
+[runtime]
+port = 0
+backend = "loopback-tcp"
+xui_enabled = false
+
+[[targets]]
+environment_id = "signal-garden-local"
+game_id = "signal_garden"
+game_version = "1.0.0"
+expected_driver = "signal_garden"
+expected_build = "1.0.0"
+driver_version = "1.0.0"
+backend_version = "1.0.0"
+endpoint = "127.0.0.1:43210"
+
+# 可选的 Planner 知识来源。服务需已发布 signal_garden.rules.lamps。
+# [knowledge]
+# base_url = "http://127.0.0.1:8765"
+# project_id = "game-automation-local"
+# token_env = "GAME_AUTOMATION_KNOWLEDGE_TOKEN"
+# token_budget = 1000

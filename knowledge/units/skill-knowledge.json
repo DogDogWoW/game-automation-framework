@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "id": "framework.skill.knowledge_dependencies",
+  "revision": 2,
+  "type": "workflow",
+  "title": "Skill 知识依赖与定向激活",
+  "scope": {"domains": ["framework"]},
+  "summary": "CLI 和 MCP 通过 --skill-dir 选择宿主 Skill，并在提交任务时应用同目录 knowledge.toml 的知识声明。必需知识随任务作用域与 Session revision 锁定，供执行前核对及后续扩展。",
+  "content": {"format": "markdown", "path": "docs/使用指南/知识服务接入.md"},
+  "relations": {"related_to": ["framework.planner.observation_authority", "framework.runtime.lifecycle"]},
+  "activation": {
+    "triggers": ["Skill 知识依赖", "knowledge.toml", "任务知识缺项"],
+    "default_projection": "summary",
+    "projections": ["summary", "operational", "detailed", "source"]
+  },
+  "governance": {"status": "verified", "confidence": "verified", "source_refs": []},
+  "aliases": ["宿主技能依赖", "mandatory knowledge", "skill knowledge"]
+}

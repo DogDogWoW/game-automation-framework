@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "id": "framework.runtime.lifecycle",
+  "revision": 2,
+  "type": "lifecycle",
+  "title": "Runtime 运行、取消与恢复",
+  "scope": {"domains": ["framework"]},
+  "summary": "Framework 使用 submission_id、run_id 和 TargetRef 分别追踪提交、运行和目标实例。响应丢失时按原提交或动作标识查询。取消接纳后需要查看终态和清理证据。",
+  "content": {"format": "markdown", "path": "docs/架构设计/运行与验证.md"},
+  "relations": {"related_to": ["framework.planner.observation_authority"]},
+  "activation": {
+    "triggers": ["运行生命周期", "取消和恢复", "submission_id", "Runtime run lifecycle"],
+    "default_projection": "summary",
+    "projections": ["summary", "operational", "detailed", "source"]
+  },
+  "governance": {"status": "verified", "confidence": "verified", "source_refs": []},
+  "aliases": ["运行账本", "提交查回", "run cancellation", "lookup_submission"]
+}

@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/game-automation/ui-decision-1.0.schema.json",
+  "title": "LLM Decision Observation",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "observation_id",
+    "snapshot_id",
+    "goal",
+    "context",
+    "targets",
+    "coverage"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "ui-decision/1.0"
+    },
+    "observation_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "snapshot_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "projection_version": {
+      "type": "string"
+    },
+    "goal": {
+      "type": "string",
+      "minLength": 1
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
+        },
+        "current_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocking_dialogs": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "pending_operations": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "last_operation": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "blocking_dialogs"
+      ],
+      "additionalProperties": true
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "ref",
+          "role"
+        ],
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parent": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "object"
+          },
+          "constraints": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "details_ref": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": [
+        "scope",
+        "scope_read_complete",
+        "projection",
+        "truncated",
+        "unknown_required_fields"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "scope_read_complete": {
+          "type": "boolean"
+        },
+        "projection": {
+          "enum": [
+            "task_filtered",
+            "summary",
+            "paged",
+            "full"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "unknown_required_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "details_available": {
+          "type": "boolean"
+        },
+        "freshness": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "available_observations": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "last_operation": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

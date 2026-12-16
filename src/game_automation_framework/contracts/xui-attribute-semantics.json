@@ -1,0 +1,62 @@
+{
+  "registry_version": "0.1-draft",
+  "status": "initial_inventory_not_complete",
+  "rules": [
+    {
+      "tag": "CNButton",
+      "attribute": "ButtonName",
+      "semantic": "text_resource_candidate",
+      "evidence": "shop-374 sample resolves STR:<99::21070> to 出售",
+      "status": "partially_verified",
+      "resolution": "resource resolver only after syntax and resource category validation"
+    },
+    {
+      "tag": "CNUIControlText",
+      "attribute": "string",
+      "semantic": "text_or_resource_candidate",
+      "evidence": "shop sample has unresolved 99::13144; channel sample has literal STR:disabled",
+      "status": "mixed_do_not_globalize",
+      "resolution": "tag/attribute plus resource syntax and resource lookup"
+    },
+    {
+      "tag": "CNList",
+      "attribute": "LineXui",
+      "semantic": "xui_template_path",
+      "evidence": "chat sample points to UI/Chat/ChatPeerListItem.xui",
+      "status": "sample_confirmed",
+      "resolution": "path resolver; not text resource"
+    },
+    {
+      "tag": "CNCheckBox",
+      "attribute": "IsCheck",
+      "semantic": "definition_default_checked",
+      "evidence": "channel sample IsCheck=false while runtime checked=true",
+      "status": "sample_confirmed",
+      "resolution": "literal bool only"
+    },
+    {
+      "tag": "CNTabGroup",
+      "attribute": "selectTabIndex",
+      "semantic": "definition_default_selected_index",
+      "evidence": "inventory sample default index 0; current selected tab not verified",
+      "status": "sample_confirmed",
+      "resolution": "runtime selected index must be read separately"
+    },
+    {
+      "tag": "CNRadioButton",
+      "attribute": "checkedButtonIndex",
+      "semantic": "definition_default_selected_index",
+      "evidence": "channel sample index 0; runtime cache also sampled selected index 0",
+      "status": "sample_confirmed",
+      "resolution": "runtime state independent"
+    },
+    {
+      "tag": "CNUIControlImage",
+      "attribute": "ID",
+      "semantic": "control_local_identifier",
+      "evidence": "lockImg appears as named child; repeated under channel entries",
+      "status": "sample_confirmed",
+      "resolution": "scope by parent; do not infer locked semantic from name alone"
+    }
+  ]
+}

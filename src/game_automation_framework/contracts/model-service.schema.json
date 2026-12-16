@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:game-automation:model-service:1",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "JsonObject": {
+      "type": "object"
+    },
+    "EvidenceRef": {
+      "$ref": "urn:game-automation:contracts:1#/$defs/EvidenceRef"
+    },
+    "ModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role",
+        "content"
+      ],
+      "properties": {
+        "role": {
+          "enum": [
+            "system",
+            "user"
+          ]
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4194304
+        }
+      }
+    },
+    "ModelRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "model_request_id",
+        "attempt_id",
+        "profile_ref",
+        "messages",
+        "response_schema",
+        "limits"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "model-request/1"
+        },
+        "model_request_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "profile_ref": {
+          "$ref": "#/$defs/Id"
+        },
+        "messages": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "prefixItems": [
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/ModelMessage"
+                },
+                {
+                  "properties": {
+                    "role": {
+                      "const": "system"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/ModelMessage"
+                },
+                {
+                  "properties": {
+                    "role": {
+                      "const": "user"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "response_schema": {
+          "$ref": "#/$defs/JsonObject"
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "total_deadline_ms",
+            "max_output_tokens"
+          ],
+          "properties": {
+            "total_deadline_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 360000,
+              "description": "Remaining logical-request budget available to this attempt; never reset by a retry."
+            },
+            "reasoning_effort": {
+              "enum": ["high", "max"]
+            },
+            "max_output_tokens": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 393216
+            }
+          }
+        }
+      }
+    },
+    "ModelReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "model_request_id",
+        "attempt_id",
+        "status",
+        "output",
+        "error",
+        "elapsed_ms",
+        "usage",
+        "metadata"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "model-reply/1"
+        },
+        "model_request_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "attempt_id": {
+          "$ref": "#/$defs/Id"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "invalid_output",
+            "timeout",
+            "cancelled",
+            "provider_error"
+          ]
+        },
+        "output": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "urn:game-automation:contracts:1#/$defs/Error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "first_token_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "raw_output_ref": {
+          "$ref": "#/$defs/EvidenceRef"
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "measurement"
+          ],
+          "properties": {
+            "measurement": {
+              "enum": [
+                "reported",
+                "estimated",
+                "unknown"
+              ]
+            },
+            "input_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "output_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uncached_tokens": {"type": "integer", "minimum": 0},
+            "reasoning_tokens": {"type": "integer", "minimum": 0},
+            "peak_cost_microusd": {"type": "integer", "minimum": 0},
+            "cached_tokens": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "cost_amount": {
+              "type": "string",
+              "pattern": "^[0-9]+([.][0-9]+)?$"
+            },
+            "cost_currency": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 16
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "measurement": {
+                    "const": "unknown"
+                  }
+                }
+              },
+              "then": {
+                "not": {
+                  "anyOf": [
+                    {"required": ["cached_tokens"]},
+                    {"required": ["uncached_tokens"]},
+                    {"required": ["reasoning_tokens"]},
+                    {"required": ["peak_cost_microusd"]},
+                    {
+                      "required": [
+                        "input_tokens"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "output_tokens"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "cost_amount"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "cost_currency"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "cost_amount"
+                ]
+              },
+              "then": {
+                "required": [
+                  "cost_currency"
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "cost_currency"
+                ]
+              },
+              "then": {
+                "required": [
+                  "cost_amount"
+                ]
+              }
+            }
+          ]
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "profile_ref",
+            "requested_model",
+            "effective_settings",
+            "version_pinned"
+          ],
+          "properties": {
+            "profile_ref": {
+              "$ref": "#/$defs/Id"
+            },
+            "requested_model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "reported_model": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "backend_revision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "effective_settings": {
+              "type": "object"
+            },
+            "version_pinned": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "output": {
+                "type": "object"
+              },
+              "error": {
+                "type": "null"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "output": {
+                "type": "null"
+              },
+              "error": {
+                "$ref": "urn:game-automation:contracts:1#/$defs/Error"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

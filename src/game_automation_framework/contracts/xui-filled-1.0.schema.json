@@ -1,0 +1,343 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/game-automation/xui-filled-1.0-r1.schema.json",
+  "title": "XUI Filled Snapshot",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "snapshot",
+    "root"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "xui-filled/1.0"
+    },
+    "snapshot": {
+      "type": "object",
+      "required": [
+        "id",
+        "client_epoch",
+        "consistency"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "client_epoch": {
+          "type": "string",
+          "minLength": 1
+        },
+        "consistency": {
+          "enum": [
+            "atomic",
+            "version_checked",
+            "best_effort",
+            "unstable"
+          ]
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "source_bundle_hash": {
+          "type": "string"
+        },
+        "value_parser_version": {
+          "type": "string"
+        },
+        "semantic_registry_version": {
+          "type": "string"
+        },
+        "control_registry_version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "root": {
+      "$ref": "#/$defs/node"
+    },
+    "schema_revision": {
+      "const": 1
+    }
+  },
+  "$defs": {
+    "attribute": {
+      "type": "object",
+      "required": [
+        "name",
+        "raw",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "raw": {
+          "type": "string"
+        },
+        "decoded": {
+          "type": "string"
+        },
+        "value": {},
+        "value_type": {
+          "type": "string"
+        },
+        "parse_status": {
+          "enum": [
+            "known",
+            "unresolved",
+            "unsupported",
+            "unavailable",
+            "error",
+            "stale"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "source_ref": {
+          "type": "string"
+        },
+        "diagnostic": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "fieldEvidence": {
+      "type": "object",
+      "required": [
+        "value",
+        "status"
+      ],
+      "properties": {
+        "value": {},
+        "status": {
+          "enum": [
+            "known",
+            "unresolved",
+            "unsupported",
+            "unavailable",
+            "error",
+            "stale"
+          ]
+        },
+        "source": {
+          "type": "string"
+        },
+        "sampled_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "diagnostic": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "runtime": {
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "text": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "content": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array"
+            },
+            {
+              "type": "object",
+              "not": {
+                "required": [
+                  "value",
+                  "status"
+                ]
+              }
+            },
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            }
+          ]
+        },
+        "visible": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "self_visible": {
+          "$ref": "#/$defs/fieldEvidence"
+        },
+        "effective_visible": {
+          "$ref": "#/$defs/fieldEvidence"
+        },
+        "enabled": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "checked": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/fieldEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "interaction_types": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "supported_operations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "value": {},
+        "selectedIndex": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "hasChildren": {
+          "type": "boolean"
+        },
+        "pagedChildren": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": true
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "type",
+        "attributes",
+        "children"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "element",
+            "text",
+            "comment",
+            "cdata",
+            "processing_instruction"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "attributes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/attribute"
+          }
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "node_ref": {
+          "type": "string"
+        },
+        "definition_ref": {
+          "type": "string"
+        },
+        "parent_ref": {
+          "type": "string"
+        },
+        "source_ref_status": {
+          "enum": [
+            "exact",
+            "derived",
+            "ambiguous",
+            "unbound"
+          ]
+        },
+        "binding_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runtime": {
+          "$ref": "#/$defs/runtime"
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$comment": "Runtime schema revision 1. Objects with value and status use fieldEvidence."
+}

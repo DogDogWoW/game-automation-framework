@@ -1,0 +1,2 @@
+skill_id = "game-automation-framework"
+optional_ids = ["framework.planner.observation_authority"]

@@ -1,0 +1,29 @@
+config_version = "1.0"
+
+[machine]
+# 默认写入当前目录的 .local/resident，可改用仓外绝对路径。
+
+[runtime]
+port = 0
+cleanup_grace_ms = 2000
+max_timeout_ms = 600000
+rpc_timeout_ms = 2000
+backend = "named-pipe"
+xui_enabled = true
+
+# 雾神版本。将以下目标取消注释并按实际实例替换。
+# 使用 game-driverctl 启动隔离客户端，并填写实际 PID 对应的管道。
+# [[targets]]
+# environment_id = "s9a5-local-debug"
+# game_id = "dnf"
+# game_version = "S9A5"
+# pipe = '\\.\pipe\game-driver-3234'
+# expected_driver = "s9a5"
+# expected_build = "REPLACE_WITH_EXPECTED_BUILD"
+
+# [knowledge]
+# base_url = "http://127.0.0.1:8765"
+# project_id = "game-automation-local"
+# token_env = "GAME_AUTOMATION_KNOWLEDGE_TOKEN"
+# token_budget = 1000
+# timeout_ms = 1200

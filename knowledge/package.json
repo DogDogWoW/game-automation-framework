@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "package": {
+    "id": "framework.core",
+    "name": "游戏自动化框架技术知识",
+    "kind": "framework",
+    "version": "0.1.0"
+  },
+  "source_documents": [
+    "docs/接口参考/公共契约.md",
+    "docs/接口参考/命令行与智能体工具.md",
+    "docs/测试与诊断/运行诊断.md",
+    "docs/架构设计/模型规划.md",
+    "docs/架构设计/多实例与隔离.md",
+    "docs/测试与诊断/验证原则.md",
+    "docs/使用指南/配置与部署.md",
+    "docs/测试与诊断/定向验证.md",
+    "docs/测试与诊断/运行延迟.md"
+  ],
+  "contents": [
+    {
+      "path": "units/observation-authority.yaml",
+      "knowledge_ids": ["framework.planner.observation_authority"]
+    },
+    {
+      "path": "units/runtime-lifecycle.yaml",
+      "knowledge_ids": ["framework.runtime.lifecycle"]
+    },
+    {
+      "path": "units/skill-knowledge.yaml",
+      "knowledge_ids": ["framework.skill.knowledge_dependencies"]
+    }
+  ],
+  "dependencies": {"packages": []}
+}

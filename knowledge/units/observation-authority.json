@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0",
+  "id": "framework.planner.observation_authority",
+  "revision": 3,
+  "type": "architecture",
+  "title": "规划、当前观测与独立读回",
+  "scope": {"domains": ["framework"]},
+  "summary": "知识解释规则和使用方式。规划使用当前目标的观测，动作效果由独立读回核验。",
+  "content": {
+    "format": "markdown",
+    "path": "docs/使用指南/知识服务接入.md",
+    "projections": {"operational": "知识引用解释规则。Planner 仅用当前目标观测判断状态。每次动作以同实例独立读回核对结果。只读知识扩展复用同一作用域和修订流程。"}
+  },
+  "relations": {"depends_on": [], "related_to": [], "conflicts_with": [], "supersedes": []},
+  "activation": {
+    "triggers": ["规划证据", "动作独立读回", "XUI 技能依赖"],
+    "default_projection": "operational",
+    "projections": ["summary", "operational", "detailed", "source"]
+  },
+  "governance": {"status": "verified", "confidence": "verified", "source_refs": []},
+  "aliases": ["当前事实", "证据权威", "planner observation authority"]
+}

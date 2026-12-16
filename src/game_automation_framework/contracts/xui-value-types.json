@@ -1,0 +1,67 @@
+{
+  "registry_version": "1.0",
+  "prefix_detection": "explicit_allowlist_longest_match",
+  "known_forms": [
+    {
+      "prefix": "STR",
+      "json_type": "string",
+      "sample": "STR:20",
+      "status": "observed",
+      "resource_resolution": "only_if_attribute_semantics_says_resource"
+    },
+    {
+      "prefix": "NUM",
+      "json_type": "number",
+      "sample": "NUM:340",
+      "status": "observed",
+      "resource_resolution": "not_applicable"
+    },
+    {
+      "prefix": "BOOL",
+      "json_type": "boolean",
+      "sample": "BOOL:false",
+      "status": "observed",
+      "resource_resolution": "not_applicable"
+    },
+    {
+      "prefix": "VECTOR",
+      "json_type": "number[]",
+      "sample": "VECTOR:0, 339",
+      "status": "observed",
+      "resource_resolution": "not_applicable"
+    },
+    {
+      "prefix": "VECTOR2F",
+      "json_type": "number[]",
+      "sample": "VECTOR2F:0.85, 0.85",
+      "status": "observed",
+      "implementation_note": "Prefix contains digit 2; do not use [A-Z]+ regex."
+    },
+    {
+      "prefix": "INTVECTOR",
+      "json_type": "integer[]",
+      "sample": "INTVECTOR:6, 120, 138, 280",
+      "status": "observed"
+    },
+    {
+      "prefix": "COLOR",
+      "json_type": "number[]",
+      "sample": "COLOR:255, 255, 255",
+      "status": "observed",
+      "range_and_channel_semantics": "must be attribute-specific or verified"
+    },
+    {
+      "prefix": null,
+      "json_type": "string",
+      "sample": "1.0; 1.0.0.1",
+      "status": "observed",
+      "rule": "preserve as string unless attribute semantics explicitly says otherwise"
+    }
+  ],
+  "unknown_prefix_policy": {
+    "raw": "preserve",
+    "decoded": "preserve",
+    "value": null,
+    "parse_status": "unsupported"
+  }
+}

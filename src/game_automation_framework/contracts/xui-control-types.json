@@ -1,0 +1,403 @@
+{
+  "registry_version": "1.0",
+  "indexed_control_tag_count": 32,
+  "observed_xml_element_name_count": 39,
+  "xml_element_count": 2305,
+  "indexed_control_tags": [
+    {
+      "tag": "CNAdvancedButtonPanel",
+      "node_count": 1,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNBoardImage",
+      "node_count": 12,
+      "file_count": 10,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNButton",
+      "node_count": 185,
+      "file_count": 19,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNButtonPanel",
+      "node_count": 1,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNCheckBox",
+      "node_count": 107,
+      "file_count": 8,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNComboBoxEx",
+      "node_count": 21,
+      "file_count": 5,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNComboBox_Ver2",
+      "node_count": 2,
+      "file_count": 2,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNEditTag",
+      "node_count": 4,
+      "file_count": 2,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNFilteringBoard",
+      "node_count": 15,
+      "file_count": 2,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNItemCheckbox",
+      "node_count": 12,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNLabelHyperLink",
+      "node_count": 19,
+      "file_count": 4,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNList",
+      "node_count": 3,
+      "file_count": 2,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNPageButton",
+      "node_count": 1,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNRadioButton",
+      "node_count": 11,
+      "file_count": 4,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNRollingTextBox",
+      "node_count": 1,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNSlide",
+      "node_count": 19,
+      "file_count": 3,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNTab",
+      "node_count": 54,
+      "file_count": 9,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNTabGroup",
+      "node_count": 10,
+      "file_count": 9,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNToolTips",
+      "node_count": 22,
+      "file_count": 5,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNTree",
+      "node_count": 3,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlAnimationForRDAR",
+      "node_count": 7,
+      "file_count": 5,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlEditBoxForRDAR",
+      "node_count": 14,
+      "file_count": 3,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlGrid",
+      "node_count": 2,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlImage",
+      "node_count": 722,
+      "file_count": 24,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlNumberSet",
+      "node_count": 5,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlSlotChangeableList",
+      "node_count": 1,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlText",
+      "node_count": 519,
+      "file_count": 20,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNUIControlTimeNumberSet",
+      "node_count": 2,
+      "file_count": 1,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNVSBar",
+      "node_count": 7,
+      "file_count": 5,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "CNVScroll",
+      "node_count": 8,
+      "file_count": 6,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "IControl",
+      "node_count": 277,
+      "file_count": 24,
+      "evidence": "index.md"
+    },
+    {
+      "tag": "UIContainer",
+      "node_count": 56,
+      "file_count": 13,
+      "evidence": "index.md"
+    }
+  ],
+  "additional_observed_element_names": [
+    {
+      "tag": "CONTROL",
+      "node_count": 30,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "Guide",
+      "node_count": 7,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "ItemControl",
+      "node_count": 60,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "POPUPWINDOW",
+      "node_count": 20,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "ROOT",
+      "node_count": 30,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "TOOL",
+      "node_count": 30,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    },
+    {
+      "tag": "VARIABLE",
+      "node_count": 5,
+      "classification": "unclassified_element",
+      "verification_status": "needs_semantic_review"
+    }
+  ],
+  "all_observed_element_counts": [
+    {
+      "tag": "CNAdvancedButtonPanel",
+      "node_count": 1
+    },
+    {
+      "tag": "CNBoardImage",
+      "node_count": 12
+    },
+    {
+      "tag": "CNButton",
+      "node_count": 185
+    },
+    {
+      "tag": "CNButtonPanel",
+      "node_count": 1
+    },
+    {
+      "tag": "CNCheckBox",
+      "node_count": 107
+    },
+    {
+      "tag": "CNComboBoxEx",
+      "node_count": 21
+    },
+    {
+      "tag": "CNComboBox_Ver2",
+      "node_count": 2
+    },
+    {
+      "tag": "CNEditTag",
+      "node_count": 4
+    },
+    {
+      "tag": "CNFilteringBoard",
+      "node_count": 15
+    },
+    {
+      "tag": "CNItemCheckbox",
+      "node_count": 12
+    },
+    {
+      "tag": "CNLabelHyperLink",
+      "node_count": 19
+    },
+    {
+      "tag": "CNList",
+      "node_count": 3
+    },
+    {
+      "tag": "CNPageButton",
+      "node_count": 1
+    },
+    {
+      "tag": "CNRadioButton",
+      "node_count": 11
+    },
+    {
+      "tag": "CNRollingTextBox",
+      "node_count": 1
+    },
+    {
+      "tag": "CNSlide",
+      "node_count": 19
+    },
+    {
+      "tag": "CNTab",
+      "node_count": 54
+    },
+    {
+      "tag": "CNTabGroup",
+      "node_count": 10
+    },
+    {
+      "tag": "CNToolTips",
+      "node_count": 22
+    },
+    {
+      "tag": "CNTree",
+      "node_count": 3
+    },
+    {
+      "tag": "CNUIControlAnimationForRDAR",
+      "node_count": 7
+    },
+    {
+      "tag": "CNUIControlEditBoxForRDAR",
+      "node_count": 14
+    },
+    {
+      "tag": "CNUIControlGrid",
+      "node_count": 2
+    },
+    {
+      "tag": "CNUIControlImage",
+      "node_count": 722
+    },
+    {
+      "tag": "CNUIControlNumberSet",
+      "node_count": 5
+    },
+    {
+      "tag": "CNUIControlSlotChangeableList",
+      "node_count": 1
+    },
+    {
+      "tag": "CNUIControlText",
+      "node_count": 519
+    },
+    {
+      "tag": "CNUIControlTimeNumberSet",
+      "node_count": 2
+    },
+    {
+      "tag": "CNVSBar",
+      "node_count": 7
+    },
+    {
+      "tag": "CNVScroll",
+      "node_count": 8
+    },
+    {
+      "tag": "CONTROL",
+      "node_count": 30
+    },
+    {
+      "tag": "Guide",
+      "node_count": 7
+    },
+    {
+      "tag": "IControl",
+      "node_count": 277
+    },
+    {
+      "tag": "ItemControl",
+      "node_count": 60
+    },
+    {
+      "tag": "POPUPWINDOW",
+      "node_count": 20
+    },
+    {
+      "tag": "ROOT",
+      "node_count": 30
+    },
+    {
+      "tag": "TOOL",
+      "node_count": 30
+    },
+    {
+      "tag": "UIContainer",
+      "node_count": 56
+    },
+    {
+      "tag": "VARIABLE",
+      "node_count": 5
+    }
+  ],
+  "note": "Indexed 32-tag catalogue and full XML element-name inventory are different sets. Preserve all observed elements."
+}
