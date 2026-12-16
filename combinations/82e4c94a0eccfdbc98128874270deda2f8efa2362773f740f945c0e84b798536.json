@@ -1,0 +1,204 @@
+{
+  "checks": [
+    "mock",
+    "signal-garden",
+    "knowledge",
+    "locked-replay",
+    "rollback",
+    "bad-digest"
+  ],
+  "components": {
+    "content": {
+      "assets": [
+        {
+          "digest": "0077336693da3a2606a6e620aa3c627c4778d87c01e82a407efd690c09ae4db9",
+          "id": "driver.core",
+          "name": "driver.core-1.3.2.zip",
+          "sha256": "513d7a0e6ed9679883198a7190925081aa02698fa4a3154d6d601d87e0139e34",
+          "size": 50462,
+          "tag": "knowledge-2026.12.16.1",
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/knowledge-2026.12.16.1/driver.core-1.3.2.zip",
+          "version": "1.3.2"
+        },
+        {
+          "digest": "9f6fa0b0551869dbe25b0db9f2851638eb44a367b23201bf47b8352d20b995ac",
+          "id": "framework.core",
+          "name": "framework.core-0.1.2.zip",
+          "sha256": "706169b5c34aff2b0570d9a4b2cf5d66db904ff3b24ae657ba0823f74270d057",
+          "size": 43626,
+          "tag": "knowledge-2026.12.16.1",
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/knowledge-2026.12.16.1/framework.core-0.1.2.zip",
+          "version": "0.1.2"
+        },
+        {
+          "digest": "e231f888bf6078dce18b9d992a3b0d0b74ce001154fd4a8b36c5de393d330dad",
+          "id": "game.dnf",
+          "name": "game.dnf-1.2.2.zip",
+          "sha256": "df2f349a15e46fb73fa714989a68fb30ff9b4409d436c96dd279767cc30c2693",
+          "size": 62057,
+          "tag": "knowledge-2026.12.16.1",
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/knowledge-2026.12.16.1/game.dnf-1.2.2.zip",
+          "version": "1.2.2"
+        },
+        {
+          "digest": "250c6b27d9979693e6542459d3bb7a439df13b7e14cb68e31b836b15ab42214f",
+          "id": "game.signal_garden",
+          "name": "game.signal_garden-1.0.1.zip",
+          "sha256": "4e83d486775b2ea69fd35b53be36b20024fa6b22d761eb4f7ae695a80caf40bb",
+          "size": 14415,
+          "tag": "knowledge-2026.12.16.1",
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/knowledge-2026.12.16.1/game.signal_garden-1.0.1.zip",
+          "version": "1.0.1"
+        }
+      ],
+      "commit": "91a42540b983664defe5e1cf7264a4fff9c0b878",
+      "component": "content",
+      "platform": "windows-x64",
+      "provides": {
+        "knowledge_schema": "1.0"
+      },
+      "schema_version": "1.0",
+      "tag": "knowledge-2026.12.16.1",
+      "version": "2026.12.16.1"
+    },
+    "driver": {
+      "adapters": [
+        "mock",
+        "signal-garden",
+        "s9a5"
+      ],
+      "assets": [
+        {
+          "id": "tools",
+          "name": "driver-tools-windows-x64.zip",
+          "sha256": "57532842af373cdc7896b0661ac4637b15402d56b5aea8a0186c1ef20d5474e4",
+          "size": 962405,
+          "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-tools-windows-x64.zip"
+        },
+        {
+          "id": "mock",
+          "name": "driver-mock-windows-x64.zip",
+          "sha256": "8ace57fec75e317626096cfa132b07cdd61c7daec4b70474993f7ca45e70a74a",
+          "size": 1241813,
+          "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-mock-windows-x64.zip"
+        },
+        {
+          "id": "signal-garden",
+          "name": "driver-signal-garden-windows-x64.zip",
+          "sha256": "1fccb77e1381eee2197e4a28d07cb722f5451edf19733e0e964c9d94ec082a1a",
+          "size": 788685,
+          "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-signal-garden-windows-x64.zip"
+        },
+        {
+          "id": "s9a5",
+          "name": "driver-s9a5-windows-x64.zip",
+          "sha256": "730c60356b498d2f7012af452f9b557052739a82cec63d08a57059b02d8fbe4d",
+          "size": 1635271,
+          "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-s9a5-windows-x64.zip"
+        },
+        {
+          "id": "knowledge",
+          "name": "driver-knowledge.zip",
+          "sha256": "f7dc8c5da39be8e8b03b59e20fb48cf22d21006898466e5de05e8991a6a9e044",
+          "size": 52094,
+          "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-knowledge.zip"
+        }
+      ],
+      "commit": "54e1d46654bc94734fde8385d4945967bba6c55b",
+      "component": "driver",
+      "platform": "windows-x64",
+      "provides": {
+        "agent_api": [
+          "1.0",
+          "1.1",
+          "1.2"
+        ],
+        "driver_api": "1.1"
+      },
+      "schema_version": "1.0",
+      "tag": "v1.0.0",
+      "version": "1.0.0"
+    },
+    "framework": {
+      "assets": [
+        {
+          "id": "wheel",
+          "name": "game_automation_framework-0.1.0-py3-none-any.whl",
+          "sha256": "6b13e5c94c740ad2b00e3f67bf68ee1fb18760bc86ebe5d41452f500657a9686",
+          "size": 388842,
+          "url": "https://github.com/DogDogWoW/game-automation-framework/releases/download/v0.1.0/game_automation_framework-0.1.0-py3-none-any.whl"
+        },
+        {
+          "id": "sdist",
+          "name": "game_automation_framework-0.1.0.tar.gz",
+          "sha256": "e2ae4bc722a5e37ae0ecbe8e85293cc798d66a065512baf31e658964dced0f89",
+          "size": 440971,
+          "url": "https://github.com/DogDogWoW/game-automation-framework/releases/download/v0.1.0/game_automation_framework-0.1.0.tar.gz"
+        },
+        {
+          "id": "requirements",
+          "name": "framework-requirements.lock",
+          "sha256": "0faee88bc41487cb6a66558b32102d0f0b6a00f8fe98312c8719c0f65528b878",
+          "size": 568,
+          "url": "https://github.com/DogDogWoW/game-automation-framework/releases/download/v0.1.0/framework-requirements.lock"
+        },
+        {
+          "id": "knowledge",
+          "name": "framework-knowledge.zip",
+          "sha256": "62121a70568cece866b12944362f665ecaf9e846d7be931b558561bea0e25490",
+          "size": 30981,
+          "url": "https://github.com/DogDogWoW/game-automation-framework/releases/download/v0.1.0/framework-knowledge.zip"
+        }
+      ],
+      "commit": "913ff840e80373a57c113a91745e3cdd467e3b67",
+      "component": "framework",
+      "platform": "windows-x64",
+      "provides": {
+        "framework_api": "1.0"
+      },
+      "schema_version": "1.0",
+      "tag": "v0.1.0",
+      "version": "0.1.0"
+    },
+    "knowledge": {
+      "assets": [
+        {
+          "id": "wheel",
+          "name": "automation_knowledge_system-1.3.0-py3-none-any.whl",
+          "sha256": "d9dc366ac644e2de252d27f2846ae6c7d6a6a827dfc0f09d88a596166559201f",
+          "size": 293370,
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/v1.3.0/automation_knowledge_system-1.3.0-py3-none-any.whl"
+        },
+        {
+          "id": "sdist",
+          "name": "automation_knowledge_system-1.3.0.tar.gz",
+          "sha256": "46e08dda2e038f31ad417620df4ca6e477b5885a5c6d9d660ba9857f7fe1629e",
+          "size": 213212,
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/v1.3.0/automation_knowledge_system-1.3.0.tar.gz"
+        },
+        {
+          "id": "requirements",
+          "name": "knowledge-requirements.lock",
+          "sha256": "d8e1b13501eea6e3b1e40ffbc5a1aebc6f94d513dbe1def25b532000dd30ae64",
+          "size": 726,
+          "url": "https://github.com/DogDogWoW/automation-knowledge-system/releases/download/v1.3.0/knowledge-requirements.lock"
+        }
+      ],
+      "commit": "91a42540b983664defe5e1cf7264a4fff9c0b878",
+      "component": "knowledge",
+      "platform": "windows-x64",
+      "provides": {
+        "knowledge_api": "v1",
+        "knowledge_schema": "1.0"
+      },
+      "schema_version": "1.0",
+      "tag": "v1.3.0",
+      "version": "1.3.0"
+    }
+  },
+  "framework": "0.1.0",
+  "group": "1a251592e12e571cd49265da7b656fb4999e4fa627fd115f9c91b607d59ffdaa",
+  "profile": "mock",
+  "schema_version": "1.0",
+  "status": "verified"
+}

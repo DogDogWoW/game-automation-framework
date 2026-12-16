@@ -1,0 +1,20 @@
+{
+  "asset": {
+    "id": "s9a5",
+    "name": "driver-s9a5-windows-x64.zip",
+    "sha256": "730c60356b498d2f7012af452f9b557052739a82cec63d08a57059b02d8fbe4d",
+    "size": 1635271,
+    "url": "https://github.com/DogDogWoW/game-client-driver/releases/download/v1.0.0/driver-s9a5-windows-x64.zip"
+  },
+  "group": "1a251592e12e571cd49265da7b656fb4999e4fa627fd115f9c91b607d59ffdaa",
+  "host": "GameNative (SPV1)",
+  "plugin_sha256": "df32bef5b8f5665c19ba4cf48923a06b7e3efd7dd2a4bc5836e13c9b8e52ea3f",
+  "protocols": {
+    "agent_api": [
+      "1.0",
+      "1.1",
+      "1.2"
+    ],
+    "driver_api": "1.1"
+  }
+}

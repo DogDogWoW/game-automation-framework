@@ -1,0 +1,17 @@
+{
+  "profiles": {
+    "mock": {
+      "latest": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536",
+      "versions": {
+        "0.1.0": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536"
+      }
+    },
+    "signal-garden": {
+      "latest": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84",
+      "versions": {
+        "0.1.0": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84"
+      }
+    }
+  },
+  "schema_version": "1.0"
+}
