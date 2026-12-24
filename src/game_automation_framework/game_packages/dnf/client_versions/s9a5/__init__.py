@@ -3,6 +3,8 @@
 from game_automation_framework.contracts import ApiFault
 from game_automation_framework.ports import ClientVersion, DriverRead
 
+from ...driver_contracts import select_contract
+from ..roster import roster_read
 
 CLIENT_BUILD = "50.7.14.0-x64"
 
@@ -12,29 +14,63 @@ WINDOW_FIELDS = frozenset(
 )
 
 
+def _binding(sample):
+    if not isinstance(sample, dict):
+        raise ApiFault("EVIDENCE_GAP", "Missing action binding sample")
+    value, scope = sample.get("value"), sample.get("scope")
+    if (sample.get("complete") is not True or not isinstance(value, dict) or not isinstance(scope, dict)
+            or not scope.get("bindingId") or scope["bindingId"] != value.get("bindingId")
+            or "binding" not in value):
+        raise ApiFault("EVIDENCE_GAP", "Unconfirmed action binding")
+    return value
+
+
+def _skill_bar(sample):
+    value = sample.get("value") if isinstance(sample, dict) else None
+    if not isinstance(value, dict):
+        raise ApiFault("EVIDENCE_GAP", "Unknown active skill bar")
+    slots = value.get("slots")
+    if (type(sample.get("complete")) is not bool or type(value.get("page")) is not int
+            or not isinstance(slots, list) or len(slots) != 14
+            or any(item is not None and type(item) is not int for item in slots)):
+        raise ApiFault("EVIDENCE_GAP", "Unknown active skill bar")
+    # Missing skill levels do not invalidate the fourteen observed shortcut IDs.
+    return {"page": value["page"], "slots": [{"slot": i, "skill_id": item} for i, item in enumerate(slots)]}
+
+
 def create(_config, info):
     if info.get("build") != CLIENT_BUILD:
         raise ApiFault("VERSION_MISMATCH", f"The S9A5 adapter requires {CLIENT_BUILD}")
     capabilities = set(info.get("capabilities", ()))
     fields = WINDOW_FIELDS if "state.client_window.ready" in capabilities else frozenset()
     native_scene = {"/scene", "/details/character_roster_ready"} if "state.native_scene" in capabilities else set()
-    extensions = {entry["name"]: entry for entry in info.get("extensions", ()) if entry.get("name")}
-    reads = {name: DriverRead("extension", native_name=f"s9a5.{name}")
-             for name in ("character_roster", "action_binding", "skill_bar", "warehouse", "wearable_inventory",
-                          "dungeon_catalogue", "room", "dungeon_ground_items", "dungeon_result",
-                          "town_npcs", "npc_menu", "quest_dialogue")
-             if f"s9a5.{name}" in extensions}
-    for name, args in (("quest_book", ()), ("room_operation", ("operationId",))):
-        if f"s9a5.{name}" in extensions:
-            reads[name] = DriverRead("extension", f"s9a5.{name}", allowed_args=frozenset(args))
-    if "s9a5.character_create" in extensions:
-        reads["creation_panel"] = DriverRead("extension", "s9a5.character_create", {"step": "inspect"},
-                                             allowed_args=frozenset())
-    commands = {f"s9a5_{name}": f"s9a5.{name}" for name in (
-        "quest_book", "click_quest_book", "click_quest_dialogue", "clear_room", "damage_monsters",
-        "move_room", "open_npc_menu", "select_npc_menu_action", "character_create", "town_travel",
-    ) if f"s9a5.{name}" in extensions}
-    move = extensions.get("s9a5.move_room", {}).get("params", {}).get("properties", {})
+    reads = {}
+    roster = roster_read(info, "1.1")
+    if roster is not None:
+        reads["character_roster"] = roster
+    for name, key, args, normalize in (("action_binding", "input.action_binding", ("bindingId",), _binding),
+                                       ("skill_bar", "skill.shortcuts", (), _skill_bar)):
+        row = select_contract(info.get("contracts"), info, "query", key, version="1.0")
+        if row:
+            reads[name] = DriverRead(row, allowed_args=frozenset(args),
+                                     normalize=normalize)
+    from .inventory import inventory_contract_reads
+    from .quests import quest_contracts
+    from .rooms import room_contracts
+
+    reads.update(inventory_contract_reads(info))
+    room_reads, room_actions = room_contracts(info)
+    reads.update(room_reads)
+    quest_reads, quest_actions = quest_contracts(info)
+    reads.update(quest_reads)
+    wear = select_contract(info.get("contracts"), info, "action", "equipment.change_worn_item",
+                           version="1.1", scene="town", wait_for="accepted")
+    properties = {"s9a5": True, "direct_room": "s9a5_move_room" in room_actions}
+    actions = {**room_actions, **quest_actions}
+    if wear is not None:
+        options = wear.get("options", {})
+        properties["s9a5_wear_options"] = {key: options.get(key) for key in ("partsByContainer", "runeAutoReturn")}
+        actions["wear_inventory_item"] = wear
     roster_fields = {"/details/character_roster_ready"} if "character_roster" in reads else set()
     log_fields = {
         f"/details/{name}"
@@ -45,8 +81,11 @@ def create(_config, info):
     room_fields = {"/details/map_index"} if "state.map_index" in capabilities else set()
     combat_fields = {"/details/combat_action_state"} if "state.combat_action_state" in capabilities else set()
     return ClientVersion(
-        reads=reads, extension_actions=commands,
-        properties={"s9a5": True, "direct_room": "direct" in move},
+        reads=reads,
+        properties=properties,
+        contract_modules=("warehouse", "inventory", "equipment", "dungeon", "settlement", "quest", "npc",
+                          "skill", "loot"),
+        contract_actions=actions,
         state_fields=fields | native_scene | roster_fields | log_fields | world_fields | room_fields | combat_fields,
         sampled_fields=fields | native_scene | world_fields,
     )

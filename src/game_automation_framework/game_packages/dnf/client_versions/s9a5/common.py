@@ -9,10 +9,13 @@ from ...scenarios.dungeon import confirm_release
 
 
 def register_behavior(registry, name, summary, run, fields, knowledge, *, actions=(), direct=False,
-                      validate=None, model=False, driver_capabilities=(), **options):
+                      validate=None, model=False, driver_capabilities=(), parameter_requirements=None,
+                      target_predicate=None, **options):
     entry = behavior("s9a5." + name, summary, run, fields, actions=actions,
                      driver_capabilities=("state.native_scene", *driver_capabilities), **options)
-    entry = replace(entry, read_only=not actions, optional_knowledge=("dnf.s9a5." + knowledge,),
+    entry = replace(entry, read_only=not (actions or parameter_requirements),
+                    parameter_requirements=parameter_requirements, target_predicate=target_predicate,
+                    optional_knowledge=("dnf.s9a5." + knowledge,),
                     validate_parameters=validate, descriptor={**entry.descriptor, "model_exposable": model},
                     required_version_properties=("s9a5", "direct_room") if direct else ("s9a5",))
     registry.add("behavior", entry)
@@ -26,14 +29,6 @@ async def sample(ctx, scene):
     require(state["values"].get("/scene") == scene and state["values"].get("/modal") in (None, "unknown"),
             "Unexpected scene or blocking modal", "PRECONDITION_FAILED")
     return state
-
-
-async def command(ctx, state, operation, **args):
-    receipt = await submit(ctx, state, "s9a5_" + operation, **args)
-    detail = receipt["detail"]
-    require(detail.get("extension") == "s9a5." + operation and detail.get("requestId") == receipt["actionId"],
-            "Extension receipt belongs to another command", "RESULT_UNKNOWN")
-    return detail["reply"]
 
 
 async def press(ctx, state, kind, **args):

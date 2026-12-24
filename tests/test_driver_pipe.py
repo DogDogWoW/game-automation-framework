@@ -15,7 +15,6 @@ from game_automation_framework.contracts import ApiFault
 
 
 MOCK = os.environ.get("GAME_AUTOMATION_DRIVER_MOCK")
-LEGACY_MOCK = os.environ.get("GAME_AUTOMATION_DRIVER_MOCK_LEGACY")
 
 
 @unittest.skipUnless(MOCK and Path(MOCK).is_file() and os.name == "nt", "requires the Rust driver-mock binary")
@@ -57,6 +56,68 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
                 receipt = await self.driver.wait_status(binding, cursor=receipt.get("cursor"), deadline=deadline)
         return receipt
 
+    async def fixture_action(self, kind, **args):
+        context = (await self.driver.describe(self.target))["context_ref"]
+        reply = await self.terminal(self.binding({"kind": kind, **args}, context))
+        self.assertEqual(reply["status"], "observed", reply)
+        return reply["detail"]
+
+    async def test_named_sampling_accepts_only_a_fresh_mock_position(self):
+        await self.fixture_action("select_character", name="Driver QA")
+        name = await self.driver.subscribe(self.target, kinds=("town.position_sampled",),
+                                           data={"character": "Driver QA"}, source_interval_ms=50)
+        try:
+            event = await self.driver.next_event(self.target, name, deadline=self.deadline())
+            self.assertEqual(event["subscriptionId"], name)
+            self.assertEqual(event["kind"], "town.position_sampled")
+            self.assertEqual(event["data"]["character"], "Driver QA")
+            self.assertIs(event["samplingReady"], True)
+            await self.driver.ack_event(self.target, name, event)
+        finally:
+            _, failure = await self.driver.finish_subscription(self.target, name, deadline=self.deadline())
+            self.assertIsNone(failure)
+
+    async def test_contract_discovery_on_resume(self):
+        from game_automation_framework.adapters.driver import Connection
+
+        adapter = self.driver.targets[0]
+        await self.fixture_action("select_character", name="Driver QA")
+        await adapter.connection.close()
+        calls = []
+        original = Connection.call
+
+        async def record(connection, method, params, *args, **kwargs):
+            calls.append((method, params))
+            return await original(connection, method, params, *args, **kwargs)
+
+        with patch.object(Connection, "call", record):
+            desc = await self.driver.describe(self.target)
+            self.assertNotIn("dnf", desc["actions"])
+            self.assertIn("set_panel_open", desc["actions"])
+            self.assertIn("inventory_state", desc["semantic_reads"])
+            await self.driver.describe(self.target)
+        self.assertEqual(calls[0][0], "session.resume")
+        modules = [p["args"]["module"] for m, p in calls if m == "extension" and p["name"] == "dnf.contracts"]
+        self.assertIn("ui", modules)
+        self.assertEqual(len(modules), len(set(modules)))
+
+    async def test_dnf_raw_actions_cannot_bypass_the_negotiated_catalog(self):
+        target = self.driver.targets[0]
+        rogue = "unbound_test_action"
+        with (
+            patch.dict(target.info, {"capabilities": [*target.info["capabilities"], "act." + rogue]}),
+            patch.dict(target.session, {"capabilities": [*target.session["capabilities"], "act." + rogue]}),
+        ):
+            description = await self.driver.describe(self.target)
+            self.assertNotIn(rogue, description["actions"])
+            self.assertIn("select_character", description["actions"])
+            self.assertIn("stop_action", description["actions"])
+            binding = self.binding({"kind": rogue}, description["context_ref"])
+            with self.assertRaises(ApiFault) as raised:
+                await self.driver.submit(binding, deadline=self.deadline())
+            self.assertEqual(raised.exception.code, "UNSUPPORTED_CAPABILITY")
+            self.assertIs(raised.exception.details["native_action_sent"], False)
+
     async def test_ui_scenarios_through_tools_and_native_pipe(self):
         from game_automation_framework.bootstrap import ToolService
         from game_automation_framework.diagnostics import Diagnostics
@@ -79,7 +140,8 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
                 })
                 self.assertTrue(catalog["ok"], catalog)
                 descriptors = {entry["name"]: entry for entry in catalog["data"]["behaviors"]}
-                self.assertTrue({"ui.inspect", "ui.set_panel_open", "ui.operate_control"} <= descriptors.keys())
+                self.assertTrue({"ui.inspect", "ui.set_panel_open", "ui.operate_control",
+                                 "character.ensure_ready"} <= descriptors.keys())
                 self.assertTrue(descriptors["ui.inspect"]["read_only"])
                 self.assertTrue(catalog["data"]["ui_inspection"]["tree"])
 
@@ -97,6 +159,11 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(view["model_call_count"], 0)
                                 return view["action_result"]
 
+                await self.fixture_action("return_to_characters")
+                ready = await run("character.ensure_ready", {"character": "Driver QA"})
+                self.assertEqual(ready["status"], "succeeded", ready)
+                self.assertEqual(ready["effects"][0]["character"], "Driver QA")
+
                 async def state_cursor():
                     sample = await self.driver.scene_state(self.target, ("/scene",), deadline=self.deadline(),
                                                            operation_id=uuid4().hex)
@@ -108,11 +175,33 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
                         after, deadline=self.deadline(), operation_id=uuid4().hex,
                     )
                     self.assertIsNotNone(event)
-                    if "event_seq" in result["effects"][0]:
-                        self.assertEqual(result["effects"][0]["event_seq"], event["eventSeq"])
+                    self.assertEqual(result["effects"][0].get("event_seq"), event["eventSeq"], result)
 
                 before_open = await state_cursor()
-                opened = await run("ui.set_panel_open", {"panel": "inventory", "open": True})
+                connection = self.driver.targets[0].connection
+                stale = self.binding({"kind": "set_panel_open", "panel": "inventory", "open": True,
+                                      "character": "Driver QA", "expectedOpen": True},
+                                     (await self.driver.describe(self.target))["context_ref"])
+                with patch.object(connection, "call", wraps=connection.call) as spy:
+                    with self.assertRaises(ApiFault) as error:
+                        await self.driver.submit(stale, deadline=self.deadline())
+                    self.assertEqual(error.exception.code, "PRECONDITION_FAILED")
+                    self.assertFalse(error.exception.details["native_action_sent"])
+                self.assertFalse(any(call.args[0] == "act" for call in spy.await_args_list))
+                with patch.object(connection, "call", wraps=connection.call) as spy:
+                    opened = await run("ui.set_panel_open", {"panel": "inventory", "open": True})
+                requests = [(c.args[0], c.args[1]) for c in spy.await_args_list]
+                writes = [params for method, params in requests if method == "act"]
+                self.assertEqual(len(writes), 1)
+                self.assertEqual(writes[0]["action"], {
+                    "kind": "dnf.ui.set_panel_open", "contractVersion": "1.0",
+                    "args": {"panel": "inventory", "open": True, "expectedOpen": False, "character": "Driver QA"}})
+                write_at = requests.index(("act", writes[0]))
+                for side in (requests[:write_at], requests[write_at + 1:]):
+                    self.assertIn(("extension", {"name": "dnf.query", "version": {"major": 1, "minor": 0},
+                                   "args": {"id": "ui.panel_state", "contractVersion": "1.0",
+                                            "args": {"panel": "inventory"}}}), side)
+                self.assertFalse(any(m == "extension" and p["name"] == "dnf.contracts" for m, p in requests))
                 self.assertEqual(opened["status"], "succeeded", opened)
                 panel = opened["effects"][0]["node_id"]
                 await assert_panel_event(opened, "ui.panel_opened", before_open, panel)
@@ -157,8 +246,7 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
                     ("mock.open_combo", {"role": "combo_box"}, {"kind": "select_entry", "index": 1}, 1),
                     ("mock.open_list", {"role": "list"}, {"kind": "set_entry_selected", "index": 1, "selected": True}, True),
                 ):
-                    await self.driver._rpc(self.driver.targets[0], "extension", {"name": mock, "args": {}},
-                                           self.deadline(), expected=self.target["client_instance_id"])
+                    await self.fixture_action(mock)
                     changed = await run("ui.operate_control", {"selector": selector, "operation": operation})
                     self.assertEqual(changed["status"], "succeeded", changed)
                     self.assertEqual(changed["effects"][0]["observed"], observed)
@@ -340,7 +428,7 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_move_stop_resume_and_original_receipt(self):
         description = await self.driver.describe(self.target)
-        self.assertIn("stop_move", description["actions"])
+        self.assertIn("stop_action", description["actions"])
         login = self.binding({"kind": "select_character", "name": "Driver QA"}, description["context_ref"])
         self.assertEqual((await self.terminal(login))["status"], "observed")
         context = (await self.driver.describe(self.target))["context_ref"]
@@ -371,11 +459,11 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sessions.session["sessionId"], session_id)
         replay = await self.driver.next_event(self.target, second, deadline=self.deadline())
         self.assertEqual(replay["eventSeq"], event["eventSeq"])
-        wrong = self.binding({"kind": "stop_move", "targetActionId": login["action_id"]}, context)
+        wrong = self.binding({"kind": "stop_action", "targetActionId": login["action_id"]}, context)
         with self.assertRaises(ApiFault) as error:
             await self.driver.submit(wrong, deadline=self.deadline())
         self.assertEqual(error.exception.code, "PRECONDITION_FAILED")
-        stop = self.binding({"kind": "stop_move", "targetActionId": binding["action_id"]}, context)
+        stop = self.binding({"kind": "stop_action", "targetActionId": binding["action_id"]}, context)
         accepted = await self.terminal(stop)
         self.assertEqual(accepted["status"], "dispatched")
         self.assertEqual(accepted["detail"]["targetActionId"], binding["action_id"])
@@ -470,7 +558,7 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(second["capture_age_upper_bound_ms"])
 
         native = self.driver.targets[0].connection
-        modal = await native.call("extension", {"name": "mock.open_modal", "args": {}}, self.deadline())
+        modal = await self.fixture_action("mock.open_modal")
         ui_params = {"source": "client", "target": target, "selector": {"kind": "ui"},
                      "fields": ["/node/id", "/node/role"], "max_items": 1}
         with patch.object(native, "call", wraps=native.call) as spy:
@@ -531,8 +619,13 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fields["actor.position"]["unit"], "client_coordinate")
         self.assertEqual(fields["/scene"]["sampling"], "native_read")
         login = self.binding({"kind": "select_character", "name": "Driver QA"}, description["context_ref"])
-        await self.terminal(login)
         native = self.driver.targets[0].connection
+        before = await native.call("state.read", {"paths": ["/scene"]}, self.deadline())
+        await self.terminal(login)
+        # The action receipt may precede the two queued scene events.
+        entered = await native.call("wait", {"cursor": before["cursor"], "kind": "scene.character_entered",
+                                             "timeoutMs": 2000}, self.deadline())
+        self.assertEqual(entered["event"]["data"]["character"], "Driver QA")
         paths = ["/position", "/position/y", "/details/actor_motion/moving", "/scene"]
         plain = await native.call("state.read", {"paths": paths}, self.deadline())
         self.assertEqual(set(plain), {"values", "cursor"})
@@ -613,8 +706,9 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
     async def test_room_clear_admission_guard_never_writes_an_attack_frame(self):
         from unittest.mock import patch
 
+        await self.fixture_action("select_character", name="Driver QA")
         context = (await self.driver.describe(self.target))["context_ref"]
-        attack = self.binding({"kind": "press_binding", "bindingId": "I05", "durationMs": 100}, context)
+        attack = self.binding({"kind": "press_binding", "bindingId": "I04", "durationMs": 100}, context)
         attack["cancel_before_write"] = lambda: True
         connection = self.driver.targets[0].connection
         with patch.object(connection.writer, "write", wraps=connection.writer.write) as write:
@@ -627,19 +721,17 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_room_enemy_snapshots_follow_native_push_over_one_pipe(self):
         target = self.target
-        extension = "mock.dungeon_room_enemies"
         changed = "scene.room_enemies_changed"
         settled = "scene.enemy_death_settled"
         description = await self.driver.describe(target)
-        self.assertIn(extension, {item["name"] for item in description["extensions"]})
+        self.assertIn("dungeon_room_enemies", description["semantic_reads"])
         self.assertIn(changed, description["event_kinds"])
         login = self.binding({"kind": "select_character", "name": "Driver QA"}, description["context_ref"])
         self.assertEqual((await self.terminal(login))["status"], "observed")
-        connection = self.driver.targets[0].connection
         subscription = await self.driver.subscribe(target, kinds=[changed, settled], deadline=self.deadline())
 
         async def fixture(name, args):
-            return await connection.call("extension", {"name": name, "args": args}, self.deadline())
+            return await self.fixture_action(name, **args)
 
         async def next_event(kind):
             event = await self.driver.next_event(target, subscription, deadline=self.deadline())
@@ -702,27 +794,23 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApiFault) as unsupported:
                 await read(scope)
         self.assertEqual(unsupported.exception.code, "UNSUPPORTED_CAPABILITY")
-        await self.driver.unsubscribe(target, subscription, deadline=self.deadline())
+        await self.driver.finish_subscription(target, subscription, deadline=self.deadline())
 
     async def test_dungeon_map_and_location_push_preserve_room_lifecycle(self):
         target = self.target
-        extension = "mock.dungeon_map"
         map_changed = "scene.dungeon_map_changed"
         location_changed = "scene.dungeon_location_changed"
         room_changed = "scene.room_changed"
         room_ready = "scene.room_ready"
         catalog = await self.driver.describe(target)
-        self.assertIn(extension, {item["name"] for item in catalog["extensions"]})
+        self.assertIn("dungeon_map", catalog["semantic_reads"])
         kinds = [map_changed, location_changed, room_changed, room_ready]
         self.assertTrue(set(kinds) <= set(catalog["event_kinds"]))
         login = self.binding({"kind": "select_character", "name": "Driver QA"}, catalog["context_ref"])
         self.assertEqual((await self.terminal(login))["status"], "observed")
         subscription = await self.driver.subscribe(target, kinds=kinds, deadline=self.deadline())
-        connection = self.driver.targets[0].connection
-
         async def enter():
-            await connection.call("extension", {"name": "mock.navigation", "args": {"scene": "dungeon"}},
-                                  self.deadline())
+            await self.fixture_action("mock.navigation", scene="dungeon")
 
         async def next_event(kind):
             event = await self.driver.next_event(target, subscription, deadline=self.deadline())
@@ -792,7 +880,7 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ApiFault) as unsupported:
                 await read(run)
         self.assertEqual(unsupported.exception.code, "UNSUPPORTED_CAPABILITY")
-        await self.driver.unsubscribe(target, subscription, deadline=self.deadline())
+        await self.driver.finish_subscription(target, subscription, deadline=self.deadline())
 
     async def test_context_guard_marks_a_mismatched_submission_as_unsent(self):
         move = self.binding({"kind": "move", "direction": "right", "durationMs": 100}, "prior-context")
@@ -802,27 +890,26 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(rejected.exception.details["native_action_sent"], False)
         self.assertEqual([span["method"] for span in self.driver.operation_spans(move["operation_id"])], ["state"])
 
-    @unittest.skipUnless(LEGACY_MOCK and Path(LEGACY_MOCK).is_file(), "requires the old Rust driver-mock binary")
-    async def test_old_pipe_does_not_acquire_freshness_by_driver_name(self):
-        from unittest.mock import patch
+    async def test_sampling_freshness_requires_two_sided_advertisement(self):
+        from game_automation_framework.adapters.driver import Connection
 
-        pipe = r"\\.\pipe\ga-legacy-test-" + uuid4().hex
-        process = subprocess.Popen([LEGACY_MOCK, pipe], creationflags=subprocess.CREATE_NO_WINDOW)
-
-        def stop():
-            if process.poll() is None:
-                process.terminate()
-                process.wait(3)
-
-        self.addCleanup(stop)
-        driver = DriverAdapter([{"environment_id": "fixture", "pipe": pipe,
+        driver = DriverAdapter([{"environment_id": "fixture", "pipe": self.pipe,
                                  "expected_driver": "mock", "expected_build": "fixture-v1"}], None, version_factory=create_version)
         self.addAsyncCleanup(driver.close)
-        for _ in range(30):
-            targets = await driver.list_targets()
-            if targets:
-                break
-            await asyncio.sleep(0.03)
+        call = Connection.call
+
+        async def discover_without_freshness(connection, method, params, *args, **kwargs):
+            reply = await call(connection, method, params, *args, **kwargs)
+            if method == "info":
+                reply["capabilities"] = [name for name in reply["capabilities"] if name != "state.read.sample_age"]
+            return reply
+
+        with patch.object(Connection, "call", discover_without_freshness):
+            for _ in range(30):
+                targets = await driver.list_targets()
+                if targets:
+                    break
+                await asyncio.sleep(0.03)
         self.assertTrue(targets)
         target = targets[0]["target"]
         description = await driver.describe(target)
@@ -830,7 +917,9 @@ class DriverPipeTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(description["sampling_freshness"])
         login = dict(self.binding({"kind": "select_character", "name": "Driver QA"},
                                   description["context_ref"]), target=target)
-        await driver.submit(login, deadline=self.deadline())
+        receipt = await driver.submit(login, deadline=self.deadline())
+        while receipt["status"] in {"accepted", "running"}:
+            receipt = await driver.wait_status(login, cursor=receipt.get("cursor"), deadline=self.deadline())
         connection = driver.targets[0].connection
         with patch.object(connection, "call", wraps=connection.call) as spy:
             observation = await driver.observe({"target": target, "fields": ["actor.position", "/scene"]})
@@ -884,7 +973,7 @@ class DriverSubscriptionTests(unittest.IsolatedAsyncioTestCase):
         driver._rpc.assert_awaited_with(adapter, "events.subscribe",
             {"subscriptionId": name, "cursor": 10, "kinds": ("inventory.pickup_confirmed",), "data": data},
             deadline, expected="client")
-        connection = SimpleNamespace(call=AsyncMock())
+        connection = SimpleNamespace(call=AsyncMock(return_value={"cursor": 10, "subscriptionId": name}))
         await DriverAdapter._restore_subscriptions(adapter, connection, {name: 10}, deadline)
         connection.call.assert_awaited_once_with("events.subscribe",
             {"subscriptionId": name, "cursor": 10, "kinds": ("inventory.pickup_confirmed",), "data": data},
@@ -894,9 +983,9 @@ class DriverSubscriptionTests(unittest.IsolatedAsyncioTestCase):
         subscription.push(event, 100)
         subscription.push(event, 100)
         subscription.mark_gap(name, "native_session_lost")
-        records = await driver.drain_events(target, name)
+        records, failure = await driver.finish_subscription(target, name, deadline=deadline)
+        self.assertIsNone(failure)
         self.assertEqual(records, [event, subscription.gap])
-        await driver.unsubscribe(target, name, deadline=deadline)
         self.assertNotIn(name, adapter.subscriptions)
         driver._rpc.assert_awaited_with(adapter, "events.unsubscribe", {"subscriptionId": name},
                                         deadline, expected="client")

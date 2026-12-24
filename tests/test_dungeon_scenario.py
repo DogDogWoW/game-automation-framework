@@ -651,19 +651,17 @@ def test_room_pickup_subscription_keeps_early_ack_and_closes_scoped_subscription
             self.opened[subscription] = (data, cursor)
             return subscription
 
-        async def drain_events(self, target, subscription):
+        async def finish_subscription(self, target, subscription, *, deadline):
+            self.closed.append(subscription)
             data, cursor = self.opened[subscription]
             if gap:
-                return [{"kind": "events.gap", "data": {"reason": "native_event_cursor_expired"}}]
+                return [{"kind": "events.gap", "data": {"reason": "native_event_cursor_expired"}}], None
             events = [{**event, "subscriptionId": subscription} for event in self.events
                       if event["kind"] == dungeon.PICKUP_ACK and event["eventSeq"] > cursor
                       and dungeon.matches(data, event["data"])]
             wrong = {"kind": dungeon.PICKUP_ACK, "eventSeq": cursor + 1, "subscriptionId": subscription,
                      "data": {**data, "runId": 205}}
-            return [wrong, *events, *events]
-
-        async def unsubscribe(self, target, subscription, *, deadline):
-            self.closed.append(subscription)
+            return [wrong, *events, *events], None
 
         async def native_action(self, body, **kwargs):
             result = await super().native_action(body, **kwargs)

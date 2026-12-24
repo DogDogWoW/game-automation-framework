@@ -68,6 +68,8 @@ def goal_request(session):
             params["accept_3170"] = True
     elif opt.goal != "s9a5.ensure_town":
         raise ValueError("Use a matching goal profile or supply a request file with exact parameters")
+    if opt.goal in ("s9a5.run_dungeon", "s9a5.progress_mainline") and getattr(opt, "accept_unverified_cost", False):
+        params["accept_unverified_cost"] = True
     return {"goal_profile": {"name": opt.goal, "version": "1.0"}, "parameters": params}
 
 

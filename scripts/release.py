@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = "framework"
 PROJECT = "game-automation-framework"
 PROVIDES = {"framework_api": "1.0"}
-REQUIRES = {"agent_api": "1.2", "knowledge_api": "v1", "knowledge_schema": "1.0"}
+REQUIRES = {"agent_api": "1.2", "knowledge_api": "v1", "knowledge_schema": "1.0", "dnf_contracts": "1.0"}
 MANIFEST = f"{COMPONENT}-manifest.json"
 WINDOWS_PLATFORM = "windows-x64"
 
@@ -240,6 +240,7 @@ def verify(output: Path, *, official: bool) -> dict:
     record = json.loads(manifest.read_text(encoding="utf-8"))
     if (record["component"] != COMPONENT or record["schema_version"] != "1.0"
             or record["platform"] != WINDOWS_PLATFORM or record["tag"] != f'v{record["version"]}'
+            or record["provides"] != PROVIDES or record["requires"] != REQUIRES
             or (official and record["candidate"] is not False)):
         raise ValueError("Invalid release manifest")
     expected = {"wheel", "sdist", "requirements"}

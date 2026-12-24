@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections import OrderedDict, deque
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -27,7 +28,6 @@ if TYPE_CHECKING:
 _SAMPLE_CLOCK_RESOLUTION = get_clock_info("perf_counter").resolution
 _VERSION = {"major": 1, "minor": 2}
 _SAMPLE_AGE = "state.read.sample_age"
-_CHORD_LEAD_FRAMES = "act.press_binding_chord.lead_frames"
 _POSE_FIELDS = {"/position", "/position/x", "/position/y", "/details/actor_motion/moving"}
 _TERMINAL = ["action.observed", "action.dispatched", "action.failed", "action.rejected"]
 _TRACE_LIMIT = 256
@@ -94,26 +94,29 @@ def component_scope(config, session, info):
             "protocol_version": f"{protocol['major']}.{protocol['minor']}.0"}
 
 
-def _check_protocol(session, info):
-    # Compare the wire version, independent of product releases and optional metadata.
-    def version(value):
-        if isinstance(value, dict):
-            pair = value.get("major"), value.get("minor")
-            if all(type(n) is int and n >= 0 for n in pair):
-                return pair
-        return None
+def _wire_version(value):
+    if isinstance(value, dict):
+        pair = value.get("major"), value.get("minor")
+        if all(type(n) is int and n >= 0 for n in pair):
+            return pair
+    return None
 
-    if version(session.get("apiVersion")) != version(_VERSION):
+
+def _check_protocol(session, info):
+    # Compare wire versions independently of product releases and optional metadata.
+    if _wire_version(session.get("apiVersion")) != _wire_version(_VERSION):
         raise ApiFault("VERSION_MISMATCH", "Agent API 1.2 is required")
-    native = version(session.get("driverApiVersion"))
-    if native is None or native != version(info.get("api")):
+    native = _wire_version(session.get("driverApiVersion"))
+    if native is None or native != _wire_version(info.get("api")):
         raise ApiFault("VERSION_MISMATCH", "native handshake driver API does not match")
 
 
 def _negotiated_info(session, info):
     """Only advertise what the same instance reported on both discovery calls."""
     result = dict(info)
-    for key in ("capabilities", "eventKinds", "actionCapabilities", "extensions"):
+    negotiated = _wire_version(session.get("apiVersion"))
+    result["apiVersion"] = None if negotiated is None else {"major": negotiated[0], "minor": negotiated[1]}
+    for key in ("capabilities", "eventKinds", "eventCapabilities", "actionCapabilities", "extensions"):
         result[key] = [item for item in info.get(key, ()) if item in session.get(key, ())]
     roles = {item["role"]: item.get("fields") or () for item in session.get("uiReadCapabilities") or ()
              if isinstance(item, dict) and isinstance(item.get("role"), str)}
@@ -187,6 +190,12 @@ def _matches_event_fields(expected, actual):
             key in actual and _matches_event_fields(value, actual[key]) for key, value in expected.items()
         )
     return type(actual) is type(expected) and actual == expected
+
+
+def _local_event(event, wire_to_local):
+    kind = event["kind"]
+    local = wire_to_local.get(kind, kind)
+    return event if kind == local else dict(event, kind=local, nativeKind=kind)
 
 
 def _ref(*parts):
@@ -263,21 +272,63 @@ class _Subscription:
     pending_bytes: int = 0
     confirmed: bool = False
     data: dict | None = None
+    source_interval_ms: int | None = None
+    sample_kinds: frozenset = field(default_factory=frozenset)
+    sampling_after: int | None = None
+    bindings: dict = field(default_factory=dict)
+    wire_to_local: dict = field(default_factory=dict)
+    delivered_cursor: int = -1
+
+    def params(self, name, cursor):
+        params = {"subscriptionId": name, "kinds": tuple(self.wire_to_local) or self.kinds}
+        if cursor is not None:
+            params["cursor"] = cursor
+        if self.data is not None:
+            params["data"] = self.data
+        if self.source_interval_ms is not None:
+            params["sourceIntervalMs"] = self.source_interval_ms
+        return params
+
+    def confirm_sampling(self, name, ack, cursor):
+        after = ack.get("samplingAfter") if isinstance(ack, dict) else None
+        if not self.sample_kinds:
+            return not isinstance(ack, dict) or not {"samplingAfter", "samplingReady", "sourceIntervalMs"}.intersection(ack)
+        if (type(after) is not int or after < cursor or self.sampling_after is not None and after < self.sampling_after
+                or ack.get("samplingReady") is not False or ack.get("subscriptionId") != name
+                or type(ack.get("cursor")) is not int or ack["cursor"] != cursor
+                or type(ack.get("sourceIntervalMs")) is not type(self.source_interval_ms)
+                or ack.get("sourceIntervalMs") != self.source_interval_ms
+                or not _matches_event_fields(self.data, ack.get("data"))
+                or not _matches_event_fields(ack.get("data"), self.data)
+                or not isinstance(ack.get("kinds"), (tuple, list))
+                or not all(isinstance(kind, str) for kind in ack["kinds"])
+                or sorted(ack["kinds"]) != sorted(self.wire_to_local or self.kinds)):
+            return False
+        self.sampling_after = after
+        return True
+
+    def view(self, event, connected):
+        wire_kind = event["kind"]
+        self.delivered_cursor = max(self.delivered_cursor, event["eventSeq"])
+        if wire_kind in self.sample_kinds:
+            event = dict(event, samplingReady=(connected and self.gap is None and self.sampling_after is not None
+                                               and event["eventSeq"] > self.sampling_after))
+        return _local_event(event, self.wire_to_local)
 
     def push(self, event, size):
-        if event["kind"] == "events.gap":
+        if event.get("kind") == "events.gap":
             self.gap = event
         elif self.gap is None:
-            if (self.data is not None and self.events
-                    and event["eventSeq"] <= self.events[-1][0]["eventSeq"]):
+            seq = event.get("eventSeq")
+            if (event.get("kind") not in (self.wire_to_local or self.kinds) or type(seq) is not int or seq < 0
+                    or self.data is not None and not _matches_event_fields(self.data, event.get("data"))
+                    or self.cursor is not None and seq <= self.cursor
+                    or self.events and seq <= self.events[-1][0]["eventSeq"]):
                 return
             if len(self.events) >= 128 or self.pending_bytes + size > 2 * 1024 * 1024:
-                if self.data is None:
-                    self.events.clear()
-                    self.pending_bytes = 0
-                self.gap = {"kind": "events.gap", "eventSeq": self.cursor,
+                self.gap = {"kind": "events.gap", "eventSeq": self.cursor, "subscriptionId": event.get("subscriptionId"),
                             "data": {"reason": "adapter_buffer_overflow", "latestCursor": event["eventSeq"]}}
-            elif self.cursor is None or event["eventSeq"] > self.cursor:
+            else:
                 self.events.append((event, size))
                 self.pending_bytes += size
         self.changed.set()
@@ -286,10 +337,39 @@ class _Subscription:
         self.push({"subscriptionId": name, "kind": "events.gap", "eventSeq": self.cursor,
                    "data": {"reason": reason, "latestCursor": latest}}, 0)
 
-    def reset(self):
-        self.events.clear()
-        self.pending_bytes = 0
-        self.changed.clear()
+
+
+def _event_bindings(version, kinds, data):
+    bindings = {kind: version.bind_event(kind, data) for kind in kinds} if version.bind_event else {}
+    wire = {bindings[kind]["binding"]["kind"] if bindings.get(kind) else kind: kind for kind in kinds}
+    if len(wire) != len(kinds):
+        raise ApiFault("UNSUPPORTED_CAPABILITY", "Several requested events share a wire binding")
+    return bindings, wire
+
+
+def _sample_kinds(subscription, session, info):
+    samples = set()
+    limits = []
+    for kind in subscription.wire_to_local or subscription.kinds:
+        capabilities = [next((item for item in source.get("eventCapabilities") or ()
+                              if isinstance(item, dict) and item.get("kind") == kind), {})
+                        for source in (session, info)]
+        delivery = [item.get("delivery") for item in capabilities]
+        if "sample" not in delivery:
+            continue
+        if delivery != ["sample", "sample"]:
+            raise ApiFault("UNSUPPORTED_CAPABILITY", "Sampling was not negotiated", {"event_kind": kind})
+        if not isinstance(subscription.data, dict) or not subscription.data:
+            raise ApiFault("INVALID_ARGUMENT", "Sampling requires an explicit event target", {"event_kind": kind})
+        samples.add(kind)
+        limits = [item.get("sourceIntervalMs") for item in capabilities]
+    interval = subscription.source_interval_ms
+    if interval is not None and (len(subscription.kinds) != 1 or not samples or type(interval) is not int
+            or not all(isinstance(limit, dict) and type(limit.get("minimum")) is int
+                       and type(limit.get("maximum")) is int and limit["minimum"] <= interval <= limit["maximum"]
+                       for limit in limits)):
+        raise ApiFault("INVALID_ARGUMENT", "Unsupported sampling interval", {"event_kinds": subscription.kinds})
+    return frozenset(samples)
 
 
 @dataclass
@@ -305,7 +385,6 @@ class _Target:
     snapshots: OrderedDict = field(default_factory=OrderedDict)
     subscriptions: dict[str, _Subscription] = field(default_factory=dict)
     source_gap: dict | None = None
-    sent_extensions: set[str] = field(default_factory=set)
     identity: tuple | None = None
     context: str | None = None
     traces: deque = field(default_factory=lambda: deque(maxlen=_TRACE_LIMIT))
@@ -370,24 +449,31 @@ class _Target:
             if not had_gap and subscription.gap is not None:
                 self.invalidate_xui()
 
+    def action_feature(self, kind, suffix, option=None):
+        entry = self.version.contract_actions.get(kind)
+        if not entry:
+            return False
+        if option and option in entry.get("options", {}):
+            return entry["options"][option] is True
+        wire = entry["binding"]["kind"]
+        feature = f"act.{wire}.{suffix}"
+        return feature in self.session.get("capabilities", ()) and feature in self.info.get("capabilities", ())
+
     def has_xui_capability(self, capability):
+        if capability == _XUI_SNAPSHOT:
+            return capability in self.version.reads
+        if capability == _XUI_GUARDED:
+            return self.action_feature("click", "guard_inventory_generation")
         return (capability in self.session.get("capabilities", ()) and
                 capability in self.info.get("capabilities", ()))
 
     def xui_layouts(self):
-        def advertised(source):
-            for extension in source.get("extensions", ()):
-                if extension.get("name") == _XUI_SNAPSHOT:
-                    return extension.get("params", {}).get("properties", {}).get("layout", {}).get("enum", ())
-            return ()
-
-        session_layouts = advertised(self.session)
-        return [path for path in advertised(self.info) if path in session_layouts]
+        read = self.version.reads.get(_XUI_SNAPSHOT)
+        return read.contract["options"]["limits"]["layout"]["enum"] if read else ()
 
     def supports_read(self, read):
-        if read.method != "extension":
-            return self.has_xui_capability(read.method)
-        return all(any(item.get("name") == read.native_name for item in source.get("extensions", ()))
+        name = read.contract["binding"]["name"]
+        return all(any(item.get("name") == name for item in source.get("extensions", ()))
                    for source in (self.session, self.info))
 
     def xui_scopes(self):
@@ -483,14 +569,11 @@ class DriverAdapter:
                 connection = Connection(reader, writer, target.event, self.line_bytes)
                 try:
                     session = None
+                    cursors = {}
+                    restore_subscriptions = False
                     if target.session and (expected is None or target.session["instanceId"] == expected):
                         prior = target.session
-                        cursors = {}
                         for name, subscription in target.subscriptions.items():
-                            # Finite, scoped consumers can still archive records
-                            # delivered on the previous connection if replay gaps.
-                            if subscription.data is None:
-                                subscription.reset()
                             if subscription.confirmed and subscription.gap is None:
                                 cursors[name] = subscription.cursor
                         params = {key: prior[key] for key in ("sessionId", "instanceId", "resumeToken", "cursor")}
@@ -502,7 +585,7 @@ class DriverAdapter:
                                 # The server can discard an expired subscription before its gap is delivered.
                                 params.pop("subscriptionCursors")
                                 session = await connection.call("session.resume", params, deadline)
-                                await self._restore_subscriptions(target, connection, cursors, deadline)
+                                restore_subscriptions = True
                             elif error.code == "INSTANCE_CHANGED":
                                 if expected is not None:
                                     raise ApiFault("STALE_CONTEXT", "driver instance changed") from error
@@ -524,27 +607,40 @@ class DriverAdapter:
                     if (expected and instance != expected or
                         target.config.get("expected_instance_id", instance) != instance):
                         raise ApiFault("STALE_CONTEXT", "configured driver instance does not match")
+                    if resumed and any(session.get(key) != prior[key] for key in ("instanceId", "sessionId", "resumeToken")):
+                        raise ApiFault("STALE_CONTEXT", "Driver resume response changed the original session identity")
                     if (info.get("driver") != target.config["expected_driver"] or
                         target.config.get("expected_build", info.get("build")) != info.get("build")):
                         raise ApiFault("VERSION_MISMATCH", "driver or build does not match target configuration")
                     identity = component_scope(target.config, session, info)
                     info = _negotiated_info(session, info)
-                    version = (self.version_factory(target.config, {**info, "session_capabilities": session.get(
-                        "capabilities", ())}) if self.version_factory else ClientVersion())
+                    info["session_capabilities"] = session.get("capabilities", ())
+                    version = self.version_factory(target.config, info) if self.version_factory else ClientVersion()
+                    if version.contract_modules:
+                        catalog = {"schemaVersion": 1, "contracts": []}
+                        for module in version.contract_modules:
+                            page = await connection.call("extension", {
+                                "name": "dnf.contracts", "version": {"major": 1, "minor": 0},
+                                "args": {"module": module}}, deadline)
+                            if (not isinstance(page, dict) or type(page.get("schemaVersion")) is not int
+                                    or page["schemaVersion"] != 1
+                                    or not isinstance(page.get("contracts"), list)):
+                                raise ApiFault("VERSION_MISMATCH", "Unsupported contract catalog")
+                            catalog["contracts"].extend(page["contracts"])
+                        version = self.version_factory(target.config, {**info, "contracts": catalog})
                     key = (target.config["environment_id"], instance)
                     prior_target = self.instances.get(key)
                     if prior_target is not None and prior_target is not target:
                         raise ApiFault("VERSION_MISMATCH", "Two configured endpoints identify the same driver instance")
                     if not target.session or target.session["instanceId"] != instance:
                         target.source_gap = None
-                        target.sent_extensions.clear()
+                        target.subscriptions.clear()
                         target.context = None
                         target.invalidate_xui()
                     elif resumed:
-                        for name, sub in target.subscriptions.items():
-                            if sub.confirmed and sub.gap is None and set(sub.kinds).difference(info["eventKinds"]):
-                                sub.mark_gap(name, "native_capability_lost")
-                                target.invalidate_xui()
+                        self._check_resumed_subscriptions(target, session, info, version, cursors, restore_subscriptions)
+                        if restore_subscriptions:
+                            await self._restore_subscriptions(target, connection, cursors, deadline)
                     if target.session is not None:
                         self.instances.pop((key[0], target.session["instanceId"]), None)
                     target.session, target.info, target.connection, target.version = session, info, connection, version
@@ -556,16 +652,40 @@ class DriverAdapter:
                     raise
 
     @staticmethod
+    def _check_resumed_subscriptions(target, session, info, version, cursors, restore):
+        echoes = session.get("subscriptionCursors")
+        acks = session.get("subscriptionAcks") or {}
+        for name, cursor in cursors.items():
+            sub = target.subscriptions.get(name)
+            if sub is None or sub.gap is not None:
+                continue
+            try:
+                bindings, wire = _event_bindings(version, sub.kinds, sub.data)
+                available = (bindings == sub.bindings and set(wire).issubset(info["eventKinds"])
+                             and _sample_kinds(sub, session, info) == sub.sample_kinds)
+            except ApiFault:
+                available = False
+            if not available:
+                sub.mark_gap(name, "native_capability_lost")
+            elif not restore:
+                echo = echoes.get(name) if isinstance(echoes, dict) else None
+                if (type(echo) is not int or echo != cursor or not isinstance(acks, dict)
+                        or not sub.confirm_sampling(name, acks.get(name), cursor)):
+                    sub.mark_gap(name, "native_subscription_state_lost")
+            if sub.gap is not None:
+                target.invalidate_xui()
+
+    @staticmethod
     async def _restore_subscriptions(target, connection, cursors, deadline):
         for name, cursor in cursors.items():
             subscription = target.subscriptions.get(name)
-            if subscription is None:
+            if subscription is None or subscription.gap is not None:
                 continue
             try:
-                params = {"subscriptionId": name, "cursor": cursor, "kinds": subscription.kinds}
-                if subscription.data is not None:
-                    params["data"] = subscription.data
-                await connection.call("events.subscribe", params, deadline)
+                ack = await connection.call("events.subscribe", subscription.params(name, cursor), deadline)
+                if (not isinstance(ack, dict) or type(ack.get("cursor")) is not int or ack["cursor"] != cursor
+                        or ack.get("subscriptionId", name) != name or not subscription.confirm_sampling(name, ack, cursor)):
+                    subscription.mark_gap(name, "native_subscription_state_lost")
             except NativeError as error:
                 if error.code == "event_source_gap":
                     target.retire_source()
@@ -580,7 +700,7 @@ class DriverAdapter:
                 target.invalidate_xui()
 
     async def _rpc(self, target, method, params, deadline, *, expected, effect=False, operation_id=None,
-                   before_write=None, metrics=None, request_id=None):
+                   before_write=None, metrics=None):
         result = "received"
         if operation_id is not None and metrics is None:
             metrics = {}
@@ -599,14 +719,20 @@ class DriverAdapter:
             if needs_source:
                 target.require_source()
             if method == "events.subscribe":
+                if not params["kinds"]:
+                    raise ApiFault("INVALID_ARGUMENT", "Subscribe requires explicit event kinds")
+                subscription = target.subscriptions.get(params.get("subscriptionId"))
+                if subscription is not None:
+                    subscription.bindings, subscription.wire_to_local = _event_bindings(
+                        target.version, subscription.kinds, subscription.data)
+                    params = subscription.params(params["subscriptionId"], params.get("cursor"))
                 missing = sorted(set(params["kinds"]).difference(target.info["eventKinds"]))
                 if missing:
                     raise ApiFault("UNSUPPORTED_CAPABILITY", "Unnegotiated events", {"missing_event_kinds": missing})
+                if subscription is not None:
+                    subscription.sample_kinds = _sample_kinds(subscription, target.session, target.info)
             if asyncio.get_running_loop().time() >= deadline:
                 raise ApiFault("DEADLINE_EXCEEDED", "deadline elapsed before native submission")
-            if request_id is not None:
-                return await connection.call(method, params, deadline, metrics, before_write=before_write,
-                                             request_id=request_id)
             if before_write is not None:
                 return await connection.call(method, params, deadline, metrics, before_write=before_write)
             return await connection.call(method, params, deadline, metrics)
@@ -726,13 +852,17 @@ class DriverAdapter:
     def _actions(target):
         def advertised(source):
             return ({item["kind"] for item in source.get("actionCapabilities", ())}
-                    | {name.split(".")[1] for name in source.get("capabilities", ())
-                       if name.startswith("act.")})
+                    | {name[4:] for name in source.get("capabilities", ())
+                       if name.startswith("act.") and "." not in name[4:]
+                       and name not in ("act.async", "act.supersedes")})
 
         actions = advertised(target.info) & advertised(target.session)
-        actions.update(kind for kind, name in target.version.extension_actions.items()
-                       if all(any(ext.get("name") == name for ext in source.get("extensions", ()))
-                              for source in (target.info, target.session)))
+        if target.version.prepare_action is not None:
+            # DNF business writes use catalog bindings. The runtime stop controls remain native.
+            actions &= {"stop_action", "stop_move"}
+        else:
+            actions = {name for name in actions if not name.startswith("dnf.")}
+        actions.update(target.version.contract_actions)
         return sorted(actions)
 
     async def describe(self, target):
@@ -742,6 +872,10 @@ class DriverAdapter:
         capabilities = info["capabilities"]
         actions = self._actions(adapter)
         aliases = {**_FIELDS, **adapter.version.field_aliases}
+        paths = adapter.state_fields | aliases.keys()
+        if ("move" in adapter.version.contract_actions
+                and type(_field(snapshot, "/details/actor_motion/moving", ()).get("value")) is not bool):
+            paths -= {"actor.moving", "/details/actor_motion", "/details/actor_motion/moving"}
         observation_fields = [
             {"path": path, "unit": (
                 "client_coordinate" if aliases.get(path, path).startswith("/position") else None
@@ -749,7 +883,7 @@ class DriverAdapter:
                 "native_sample_age" if adapter.sampling_freshness and aliases.get(path, path) in adapter.pose_fields
                 else "native_read"
             )}
-            for path in sorted(adapter.state_fields | aliases.keys())
+            for path in sorted(paths)
         ]
         ui_fields = {}
         if "ui.read" in capabilities:
@@ -784,11 +918,11 @@ class DriverAdapter:
                 "context_identity": {path.rsplit("/", 1)[-1]: value for path, value in
                                      zip(adapter.context_paths, adapter.identity, strict=True)},
                 "handshake_verified": True, "sampling_freshness": adapter.sampling_freshness,
-                "chord_lead_frames": _CHORD_LEAD_FRAMES in capabilities,
-                "diagonal_movement": "act.move.diagonal" in capabilities,
+                "chord_lead_frames": adapter.action_feature("press_binding_chord", "lead_frames", "leadFrames"),
+                "diagonal_movement": adapter.action_feature("move", "diagonal"),
                 **(adapter.version.describe(snapshot) if adapter.version.describe else {}),
-                "running_movement": "act.move.run_observed" in capabilities,
-                "native_movement": "act.move.native" in capabilities,
+                "running_movement": adapter.action_feature("move", "run_observed"),
+                "native_movement": adapter.action_feature("move", "native", "native"),
                 "observation_fields": observation_fields,
                 "ui_observation_fields": [
                     {"path": path, "unit": None, "roles": roles, "sampling": sampling}
@@ -809,12 +943,17 @@ class DriverAdapter:
                 "actions": actions,
                 "observations": ["state", "ui"] if "ui.read" in capabilities else ["state"],
                 "action_capabilities": [item for item in info.get("actionCapabilities", ())
-                                        if item["kind"] in actions],
+                                        if item["kind"] in actions and item["kind"] not in adapter.version.contract_actions] + [
+                    {**item, "kind": name, "scenes": entry.get("scenes", []),
+                     "cancellable": entry.get("options", {}).get("cancellable") is True,
+                     "holds_input": entry.get("options", {}).get("holdsInput") is True}
+                    for name, entry in adapter.version.contract_actions.items()
+                    for item in info["actionCapabilities"] if item["kind"] == entry["binding"]["kind"]],
                 "driver_capabilities": capabilities,
                 "extensions": info["extensions"],
                 "native_queries": [method for method in (*_NATIVE_QUERIES, "ui.tree.entries")
                                    if method in capabilities],
-                "event_kinds": info["eventKinds"],
+                "event_kinds": info["eventKinds"] if adapter.version.event_kinds is None else list(adapter.version.event_kinds),
                 "native_control_lease": False, "native_ttl": False}
 
     async def xui_observe(self, target, *, selector, view="filled", snapshot_ref=None,
@@ -851,9 +990,9 @@ class DriverAdapter:
             context = adapter.context_for(before)
             sampled_at = utc_now()
             rpc_start = perf_counter()
-            native = await self._rpc(adapter, "extension",
-                                     {"name": _XUI_SNAPSHOT, "args": {"layout": layout}},
-                                     deadline, expected=epoch, metrics=wire)
+            native = await self.native_query(target, "semantic.read", {
+                "name": _XUI_SNAPSHOT, "args": {"layout": layout}},
+                deadline=deadline, operation_id=None, metrics=wire)
             timings["capture_rpc_ms"] = (perf_counter() - rpc_start) * 1000
             after, _ = await self._state(adapter, deadline, epoch)
             timings["context_rpc_ms"] = (perf_counter() - started) * 1000 - timings["capture_rpc_ms"]
@@ -1033,15 +1172,6 @@ class DriverAdapter:
                 "captured_at": None, "capture_age_upper_bound_ms": age,
                 "fields": projected, "next_cursor": next_cursor, **scoped_evidence}
 
-    @staticmethod
-    def _receipt(target, binding, receipt):
-        detail = receipt.get("detail")
-        explain = target.version.legacy_move_transport
-        if (explain is not None and binding["action"]["kind"] == "move" and isinstance(detail, dict)
-                and "transport" not in detail and (transport := explain(detail))):
-            return {**receipt, "detail": {**detail, "transport": transport}, "raw_detail": detail}
-        return receipt
-
     async def submit(self, binding, *, deadline):
         action = binding["action"]
         operation_id = binding["operation_id"]
@@ -1057,14 +1187,19 @@ class DriverAdapter:
                         raise ApiFault("PRECONDITION_FAILED", "Guarded XUI dispatch is unavailable in this state")
             if action["kind"] not in self._actions(target):
                 raise ApiFault("UNSUPPORTED_CAPABILITY", "native action is not advertised")
-            extension = target.version.extension_actions.get(action["kind"])
-            if extension and "supersedes_action_id" in binding:
-                raise ApiFault("INVALID_ARGUMENT", "Extension requests cannot supersede actions")
             if action["kind"] == "stop_action":
                 original = action.get("targetActionId")
                 if not isinstance(original, str) or not original.strip() or original == binding["action_id"]:
                     raise ApiFault("INVALID_ARGUMENT", "stop_action requires a distinct original action ID")
-            params = {"actionId": binding["action_id"], "waitFor": "accepted", "action": action}
+            version = target.version
+            wire_action = action
+            if action["kind"] in version.contract_actions:
+                async def read(name, args):
+                    return await self.native_query(binding["target"], "semantic.read", {"name": name, "args": args},
+                                                   deadline=deadline, operation_id=operation_id)
+
+                wire_action = await version.prepare_action(action, snapshot, read)
+            params = {"actionId": binding["action_id"], "waitFor": "accepted", "action": wire_action}
             if "supersedes_action_id" in binding:
                 supersedes = binding["supersedes_action_id"]
                 if not isinstance(supersedes, str) or not supersedes.strip() or supersedes == binding["action_id"]:
@@ -1080,8 +1215,8 @@ class DriverAdapter:
             # Reconnect or an event-source failure may occur while waiting for the write lock.
             if action["kind"] not in {"stop_move", "stop_action"}:
                 target.require_source()
-                if (action["kind"] not in self._actions(target)
-                        or target.version.extension_actions.get(action["kind"]) != extension):
+                if (wire_action is not action and target.version is not version
+                        or action["kind"] not in self._actions(target)):
                     raise ApiFault("UNSUPPORTED_CAPABILITY", "Driver capability changed before dispatch",
                                    {"native_action_sent": False})
             at = perf_counter()
@@ -1097,24 +1232,6 @@ class DriverAdapter:
                                     "clock_domain": "runtime.perf_counter", "method": "act",
                                     "started": at, "ended": at, "status": "admitted"})
 
-        if extension:
-            # An extension has one correlated RPC reply, no act replay or action.status.
-            # Preserve the native reply (including any asynchronous job ID) for independent verification.
-            args = {k: v for k, v in action.items() if k != "kind"}
-            request_id = binding["action_id"]
-            # An extension has no replay journal. Reserve its ID across reconnects
-            # before the first await, even if the caller loses or cancels the reply.
-            if request_id in target.sent_extensions:
-                raise ApiFault("RESULT_UNKNOWN", "Extension already submitted; verify the original independently")
-            target.sent_extensions.add(request_id)
-            reply = await self._rpc(
-                target, "extension", {"name": extension, "args": args}, self._deadline(deadline),
-                expected=instance, effect=True, operation_id=operation_id, before_write=admit_write,
-                request_id=request_id)
-            if not isinstance(reply, dict):
-                raise ApiFault("RESULT_UNKNOWN", "Missing extension reply")
-            return {"actionId": request_id, "status": "dispatched",
-                    "detail": {"extension": extension, "requestId": request_id, "reply": reply}}
         receipt = await self._rpc(
             target, "act", params, self._deadline(deadline),
             expected=instance, effect=True, operation_id=operation_id,
@@ -1122,13 +1239,11 @@ class DriverAdapter:
         )
         if not isinstance(receipt, dict) or receipt.get("actionId") != binding["action_id"]:
             raise ApiFault("RESULT_UNKNOWN", "driver receipt did not identify the submitted action")
-        return self._receipt(target, binding, receipt)
+        return receipt
 
     async def status(self, binding, *, deadline):
         try:
             target = await self._find(binding["target"], deadline)
-            if binding["action_id"] in target.sent_extensions or binding["action"]["kind"] in target.version.extension_actions:
-                raise ApiFault("RESULT_UNKNOWN", "Extension RPC has no replayable action receipt")
             receipt = await self._rpc(target, "action.status", {"actionId": binding["action_id"]},
                                       self._deadline(deadline), expected=binding["target"]["client_instance_id"],
                                       effect=True, operation_id=binding["operation_id"])
@@ -1141,7 +1256,7 @@ class DriverAdapter:
                            {"cause": error.code, "native_details": error.details}) from error
         if not isinstance(receipt, dict) or receipt.get("actionId") != binding["action_id"]:
             raise ApiFault("RESULT_UNKNOWN", "driver receipt did not identify the original action")
-        return self._receipt(target, binding, receipt)
+        return receipt
 
     async def wait_status(self, binding, *, deadline, cursor=None):
         if type(cursor) is int:
@@ -1175,7 +1290,7 @@ class DriverAdapter:
                         and type(event.get("eventSeq")) is int and event["eventSeq"] > cursor
                         and data.get("replayed", False) is False
                     ):
-                        return self._receipt(target, binding, data)
+                        return data
                 except ApiFault as error:
                     if error.code not in {"CURSOR_EXPIRED", "SOURCE_UNAVAILABLE", "DEADLINE_EXCEEDED",
                                           "TARGET_NOT_FOUND", "STALE_CONTEXT"}:
@@ -1209,10 +1324,11 @@ class DriverAdapter:
                 target.retire_source()
             raise _fault(error) from error
 
-    async def native_query(self, target, method, params, *, deadline, operation_id):
+    async def native_query(self, target, method, params, *, deadline, operation_id, metrics=None):
         adapter = await self._find(target, deadline)
         await self._connect_for_read(adapter, target["client_instance_id"], deadline)
         read = None
+        guard = {}
         if method == "semantic.read":
             name, args = params.get("name"), params.get("args", {})
             if not isinstance(name, str) or not isinstance(args, dict) or set(params) - {"name", "args"}:
@@ -1220,21 +1336,28 @@ class DriverAdapter:
             read = adapter.version.reads.get(name)
             allowed = read is not None and adapter.supports_read(read)
             if allowed:
-                method = read.method
-                if read.allowed_args is not None and not args.keys() <= read.allowed_args:
+                method = read.contract["binding"]["method"]
+                if not args.keys() <= read.allowed_args:
                     raise ApiFault("INVALID_ARGUMENT", "Unsupported arguments for a read-only query")
                 args = {**args, **read.params}
-                params = {"name": read.native_name, "args": args} if method == "extension" else args
-        elif method == "extension":
-            # Existing internal callers can only access registered read-only extensions.
-            allowed = any(read.allowed_args is None and read.native_name == params.get("name") and adapter.supports_read(read)
-                          for read in adapter.version.reads.values() if read.method == "extension")
+                adapter.version.check_query(read.contract, args)
+                params = {"name": read.contract["binding"]["name"], "version": {"major": 1, "minor": 0},
+                          "args": {"id": read.contract["id"], "contractVersion": read.contract["contractVersion"],
+                                   "args": args}}
+
+                def check_binding():
+                    current = adapter.version.reads.get(name)
+                    if (current is None or current.contract != read.contract or current.params != read.params
+                            or not adapter.supports_read(current)):
+                        raise ApiFault("EVIDENCE_GAP", "Driver query binding changed before dispatch")
+
+                guard = {"before_write": check_binding}
         else:
             allowed = method in _NATIVE_QUERIES and adapter.has_xui_capability(method)
         if not allowed:
             raise ApiFault("UNSUPPORTED_CAPABILITY", "The scenario's native query is not registered")
         reply = await self._rpc(adapter, method, params, self._deadline(deadline),
-                                expected=target["client_instance_id"], operation_id=operation_id)
+                                expected=target["client_instance_id"], operation_id=operation_id, metrics=metrics, **guard)
         if read is not None and read.normalize is not None:
             return read.normalize(reply)
         resource_node_prefix = adapter.version.properties.get("window_root_prefix")
@@ -1252,20 +1375,32 @@ class DriverAdapter:
     async def wait_scene_event(self, target, kind, data, cursor, *, deadline, operation_id):
         instance = target["client_instance_id"]
         adapter = await self._find(target, self._deadline(deadline))
+        kinds = (kind,) if isinstance(kind, str) else tuple(dict.fromkeys(kind))
+        if not kinds:
+            raise ApiFault("INVALID_ARGUMENT", "Wait requires explicit event kinds")
+        if adapter.version.bind_event:
+            await self._connect_for_read(adapter, instance, deadline)
+        binder = adapter.version.bind_event
+        bindings, wire = _event_bindings(adapter.version, kinds, data)
         remaining_ms = int((deadline - asyncio.get_running_loop().time()) * 1000)
-        kinds = (kind,) if isinstance(kind, str) else tuple(kind)
-        event_filter = {"kind": kind} if isinstance(kind, str) else {"kinds": list(kinds)}
+        event_filter = {"kind": next(iter(wire))} if isinstance(kind, str) else {"kinds": list(wire)}
+
+        def check_binding():
+            if adapter.version.bind_event is not binder and _event_bindings(adapter.version, kinds, data)[0] != bindings:
+                raise ApiFault("EVIDENCE_GAP", "Driver event binding changed before wait")
+
+        guard = {"before_write": check_binding} if any(bindings.values()) else {}
         result = await self._rpc(adapter, "wait", {"cursor": cursor, **event_filter,
                                  "data": data, "timeoutMs": min(300_000, max(0, remaining_ms - 15))},
-                                 deadline, expected=instance, operation_id=operation_id)
+                                 deadline, expected=instance, operation_id=operation_id, **guard)
         event = result.get("event") if isinstance(result, dict) else None
         if event is None:
             return None
-        if (not isinstance(event, dict) or event.get("kind") not in kinds
+        if (not isinstance(event, dict) or event.get("kind") not in wire
                 or type(event.get("eventSeq")) is not int or event["eventSeq"] <= cursor
                 or not _matches_event_fields(data, event.get("data"))):
             raise ApiFault("EVIDENCE_GAP", "Native event did not satisfy its filter", {"event": event})
-        return event
+        return _local_event(event, wire)
 
     def operation_spans(self, operation_id):
         return [dict(span) for target in self.targets for span in target.traces
@@ -1275,32 +1410,38 @@ class DriverAdapter:
         """Count evicted spans for an operation within the bounded trace history."""
         return sum(target.trace_drops.get(operation_id, 0) for target in self.targets)
 
-    async def subscribe(self, target, *, kinds, cursor=None, data=None, deadline=None):
+    async def subscribe(self, target, *, kinds, cursor=None, data=None, source_interval_ms=None, deadline=None):
+        kinds = tuple(dict.fromkeys(kinds))
+        if not kinds:
+            raise ApiFault("INVALID_ARGUMENT", "Subscribe requires explicit event kinds")
         deadline = self._deadline(deadline)
         adapter = await self._find(target, deadline)
         subscription_id = uuid4().hex
-        subscription = _Subscription(tuple(kinds), cursor, data=data)
+        subscription = _Subscription(kinds, cursor, data=deepcopy(data), source_interval_ms=source_interval_ms)
         adapter.subscriptions[subscription_id] = subscription
-        params = {"subscriptionId": subscription_id, "kinds": kinds}
-        if cursor is not None:
-            params["cursor"] = cursor
-        if data is not None:
-            params["data"] = data
         try:
-            result = await self._rpc(adapter, "events.subscribe", params, deadline,
+            result = await self._rpc(adapter, "events.subscribe", subscription.params(subscription_id, cursor), deadline,
                                      expected=target["client_instance_id"])
+            baseline = result.get("cursor") if isinstance(result, dict) else None
+            if (type(baseline) is not int or baseline < 0 or cursor is not None and baseline != cursor
+                    or result.get("subscriptionId", subscription_id) != subscription_id
+                    or not subscription.confirm_sampling(subscription_id, result, baseline)
+                    or cursor is None and subscription.sample_kinds and subscription.sampling_after != baseline):
+                raise ApiFault("EVIDENCE_GAP", "Driver subscription acknowledgement could not be verified")
         except BaseException as error:
             adapter.subscriptions.pop(subscription_id, None)
-            if data is not None and (isinstance(error, asyncio.CancelledError)
-                                     or isinstance(error, ApiFault)
-                                     and error.code in {"DEADLINE_EXCEEDED", "SOURCE_UNAVAILABLE"}):
+            if (isinstance(error, asyncio.CancelledError) or isinstance(error, ApiFault)
+                    and error.code in {"DEADLINE_EXCEEDED", "EVIDENCE_GAP", "SOURCE_UNAVAILABLE"}):
                 # The registration could have reached the server before the
                 # reply was lost. Close the named subscription on the same target.
                 with suppress(ApiFault):
-                    await self.unsubscribe(target, subscription_id,
+                    await self._unsubscribe(target, subscription_id,
                                            deadline=asyncio.get_running_loop().time() + .35)
             raise
-        subscription.cursor = result["cursor"]
+        subscription.cursor = baseline
+        while subscription.events and subscription.events[0][0]["eventSeq"] <= baseline:
+            _, size = subscription.events.popleft()
+            subscription.pending_bytes -= size
         subscription.confirmed = True
         return subscription_id
 
@@ -1315,7 +1456,7 @@ class DriverAdapter:
                 if subscription.events:
                     event, size = subscription.events.popleft()
                     subscription.pending_bytes -= size
-                    return event
+                    return subscription.view(event, adapter.connection is not None and not adapter.connection.closed)
                 subscription.changed.clear()
                 connection = await self._connect_for_read(adapter, expected, deadline)
                 wake = asyncio.create_task(subscription.changed.wait())
@@ -1328,21 +1469,12 @@ class DriverAdapter:
         """Advance this subscription only after its consumer has processed a record."""
         adapter = await self._find(target)
         subscription = adapter.subscriptions[subscription_id]
-        if event.get("subscriptionId") != subscription_id or event["kind"] == "events.gap":
+        seq = event.get("eventSeq")
+        if (event.get("subscriptionId") != subscription_id or event.get("kind") not in subscription.kinds
+                or type(seq) is not int or not 0 <= seq <= subscription.delivered_cursor or subscription.cursor is None
+                or subscription.data is not None and not _matches_event_fields(subscription.data, event.get("data"))):
             raise ApiFault("INVALID_ARGUMENT", "event cannot advance this subscription")
-        subscription.cursor = max(subscription.cursor, event["eventSeq"])
-
-    async def drain_events(self, target, subscription_id):
-        # Finite consumers can take the messages already delivered on the shared
-        # reader, with no wait or reconnect while closing the subscription.
-        adapter = await self._find(target)
-        subscription = adapter.subscriptions[subscription_id]
-        events = [event for event, _ in subscription.events]
-        if subscription.gap is not None:
-            events.append(subscription.gap)
-        else:
-            subscription.reset()
-        return events
+        subscription.cursor = max(subscription.cursor, seq)
 
     async def finish_subscription(self, target, subscription_id, *, deadline):
         adapter = await self._find(target, deadline)
@@ -1357,12 +1489,14 @@ class DriverAdapter:
             failure = error.as_error()
         finally:
             adapter.subscriptions.pop(subscription_id, None)
-        events = [event for event, _ in subscription.events]
+        connection = getattr(adapter, "connection", None)
+        events = [subscription.view(event, failure is None and connection is not None and not connection.closed)
+                  for event, _ in subscription.events]
         if subscription.gap is not None:
             events.append(subscription.gap)
         return events, failure
 
-    async def unsubscribe(self, target, subscription_id, *, deadline=None):
+    async def _unsubscribe(self, target, subscription_id, *, deadline):
         adapter = await self._find(target)
         adapter.subscriptions.pop(subscription_id, None)
         await self._rpc(adapter, "events.unsubscribe", {"subscriptionId": subscription_id},

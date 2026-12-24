@@ -5,10 +5,11 @@ from game_automation_framework.runtime.registry import Registration
 from game_automation_framework.runtime.service import goal_result
 
 from ... import domain
-from ...scenarios.business import ID, NAME, extension, require, submit
+from ...scenarios.business import ID, NAME, semantic_read, require, submit
 from ...scenarios.dungeon import confirm_release
+from ...scenarios.town import MAX_IDLE_SAMPLE_AGE_MS, xy
 from . import inventory, quests, rooms
-from .common import command, press, sample, transitions, wait_for
+from .common import press, sample, transitions, wait_for
 
 
 def stage(ctx, name, **checks):
@@ -68,20 +69,21 @@ async def walk(ctx, direction, duration):
         require(confirm_release(ctx.target_description, result), "Movement release not confirmed", "RESULT_UNKNOWN")
 
 
-async def traverse(ctx, read, route, *, story=False):
+async def traverse(ctx, read, route, *, story=False, accept_unverified_cost=False):
     dungeon, maps, directions = route
     stage(ctx, "entry")
     await wait_for(ctx, lambda: ctx.describe(allow_transition=True), lambda d: d["scene"] == "dungeon_select",
                    "Selection scene missing", 10)
-    await wait_for(ctx, lambda: extension(ctx, "dungeon_catalogue"),
+    await wait_for(ctx, lambda: semantic_read(ctx, "dungeon_catalogue"),
                    lambda m: any(c.get("dungeonId") == dungeon for c in m.get("candidates", [])),
                    "Selection catalogue missing", 12)
-    await rooms.enter(ctx, dict(dungeon_id=dungeon, difficulty_index=0, first_map=maps[0]))
+    await rooms.enter(ctx, dict(dungeon_id=dungeon, difficulty_index=0, first_map=maps[0],
+                                accept_unverified_cost=accept_unverified_cost))
     run_id = None
     visited, destinations = [], []
     for i, index in enumerate(maps):
         stage(ctx, f"room_{index}")
-        info = (await extension(ctx, "room"))["room"]
+        info = (await semantic_read(ctx, "room"))["room"]
         visit = dict(dungeon_id=dungeon, map_index=index, visit_id=info["visitId"])
         await rooms.room(ctx, visit)
         proof = await wait_for(ctx, read, lambda v: v.get("run", {}).get("loaded") and v["run"]["map"] == index,
@@ -118,6 +120,7 @@ async def traverse(ctx, read, route, *, story=False):
 
 
 async def dungeon(ctx, p):
+    rooms.require_entry_cost(p.get("accept_unverified_cost"))
     stage(ctx, "fixture")
     actor = {k: p[k] for k in ("character", "character_id")}
     before = await ctx.verify_state(**actor)
@@ -132,7 +135,7 @@ async def dungeon(ctx, p):
         pos = (await read())["town"]
         require((pos["town"], pos["area"]) == (162, 1) and pos["x"] >= 1200, "Unknown entrance")
         await walk(ctx, "right", 700)
-    last = await traverse(ctx, read, ORDINARY)
+    last = await traverse(ctx, read, ORDINARY, accept_unverified_cost=p.get("accept_unverified_cost", False))
     # The first stage 10 frame can still belong to the card overlay. Refresh the visit before I84.
     await rooms.ready_result(ctx, last)
     await asyncio.sleep(3.5)
@@ -205,33 +208,79 @@ async def accept_goal(ctx, p):
 
 async def dismiss(ctx):
     for _ in range(5):
-        if not (await extension(ctx, "quest_book"))["open"] and not (await extension(ctx, "quest_dialogue"))["dialogues"]:
+        if not (await semantic_read(ctx, "quest_book"))["open"] and not (await semantic_read(ctx, "quest_dialogue"))["dialogues"]:
             return
         await press(ctx, await sample(ctx, "town"), "key", key="ESC")
         await asyncio.sleep(.23)
     require(False, "Quest panel still open")
 
 
-async def position(ctx):
-    state, _ = await ctx.scene_state(("/position",))
-    pos = state["values"].get("/position")
-    require(pos and pos.get("x") is not None and pos.get("y") is not None, "Town position missing")
-    return pos["x"], pos["y"]
+def gate_available(target):
+    return (target.get("native_movement") is True and "state.position" in target.get("driver_capabilities", ())
+            and target.get("sampling_freshness") is True)
+
+
+async def walk_to_gate(ctx, read):
+    # This adapter reports no moving flag. Require two consistent native positions after
+    # each released input and keep the same actor until the final crossing.
+    identity = None
+
+    async def pose():
+        nonlocal identity
+        fields = ("/scene", "/modal", "/position", "/details/actor_ref",
+                  "/details/control_epoch", "/details/input_release_unconfirmed")
+        state, _ = await ctx.scene_state(fields)
+        v = state["values"]
+        actor = v.get("/details/actor_ref"), v.get("/details/control_epoch")
+        require(state["context_ref"] == ctx.context_ref and v.get("/scene") == "town"
+                and v.get("/modal") in (None, "unknown") and v.get("/details/input_release_unconfirmed") is False
+                and actor[0] and actor[1] is not None and identity in (None, actor),
+                "West Coast actor or input state changed", "STALE_CONTEXT")
+        identity = actor
+        point = xy(v.get("/position"))
+        require(point is not None, "Town position missing")
+        await asyncio.sleep(.08)
+        check, _ = await ctx.observe(fields, max_age_ms=0, freshness_fields=("/position",))
+        values = {key: field["value"] for key, field in check["fields"].items() if field["availability"] == "known"}
+        require(ctx.sample_is_fresh(check, MAX_IDLE_SAMPLE_AGE_MS)
+                and all(key in values and values[key] == v.get(key) for key in fields),
+                "Town actor is moving or unavailable")
+        return state, point
+
+    speeds = [.15, .12]
+    previous = None
+    for count in range(13):
+        here = (await read())["town"]
+        require((here["town"], here["area"]) == (40, 7), "Unknown West Coast entrance")
+        state, point = await pose()
+        delta = (1010 - point[0], 214 - point[1])
+        if previous:
+            axis, prior, held = previous
+            require(abs(delta[axis]) < abs(prior[axis]) and abs(delta[1-axis]) <= abs(prior[1-axis]) + 8,
+                    "West Coast movement made no progress", "RESULT_UNKNOWN")
+            speeds[axis] = max(.05, abs(prior[axis] - delta[axis]) / held)
+        if max(map(abs, delta)) <= 8:
+            stage(ctx, "gate_arrival", walking_steps=count, position=point)
+            return
+        require(count < 12, "West Coast waypoint not confirmed")
+        # Align with the gate before moving horizontally towards the transition.
+        axis = 1 if abs(delta[1]) > 8 else 0
+        direction = (("left", "right"), ("up", "down"))[axis][delta[axis] > 0]
+        duration = max(1, min(800, round(abs(delta[axis]) / speeds[axis])))
+        receipt = await submit(ctx, state, "move", direction=direction, durationMs=duration)
+        detail = receipt["detail"]
+        held = detail.get("heldMs")
+        require(confirm_release(ctx.target_description, receipt) and detail.get("transport") == "direct"
+                and detail.get("dispatched") is True and detail.get("appliedFrames", 0) > 0
+                and type(held) is int and held > 0, "Movement release not confirmed", "RESULT_UNKNOWN")
+        previous = axis, delta, held
 
 
 async def fast_gate(ctx, read):
+    require(gate_available(ctx.target_description), "Missing West Coast movement capability")
     stage(ctx, "fast_gate")
     await dismiss(ctx)
-    here = (await read())["town"]
-    require((here["town"], here["area"]) == (40, 7), "Unknown West Coast entrance")
-    x, y = await position(ctx)
-    if x <= 990:
-        reply = await command(ctx, await sample(ctx, "town"), "town_travel", route="west_coast_gate", x=x, y=y)
-        require(reply.get("status") == "dispatched", "Waypoint dispatch unknown", "RESULT_UNKNOWN")
-        await wait_for(ctx, lambda: position(ctx), lambda xy: abs(xy[0] - 1010) <= 8 and abs(xy[1] - 214) <= 8,
-                       "Waypoint not confirmed")
-        stage(ctx, "gate_arrival", fast_travel=True)
-
+    await walk_to_gate(ctx, read)
 
     # Let the native entrance trigger the transition. Never poll town coordinates after crossing.
     await walk(ctx, "right", 1200)
@@ -274,6 +323,7 @@ async def mainline(ctx, p):
     stage(ctx, "fixture")
     p = dict(p)
     allow_followup = p.pop("accept_3170", False)
+    accepted_cost = p.pop("accept_unverified_cost", False)
     before = await ctx.verify_state(**p)
     if before["quest"] == [1, 1, 1] and not before.get("run"):
         return passed(ctx, claimed=True, already_satisfied=True)
@@ -286,7 +336,7 @@ async def mainline(ctx, p):
     run = before.get("run") or {}
     if (before["quest"] in ([1, 1, 0], [1, 1, 1]) and run.get("settled") and run.get("cleared")
             and (run["dungeon"], run["map"]) == (12, 57911) and ctx.target_description["scene"] == "dungeon"):
-        current = (await extension(ctx, "room"))["room"]
+        current = (await semantic_read(ctx, "room"))["room"]
         visit = dict(dungeon_id=12, map_index=57911, visit_id=current["visitId"])
         await rooms.room(ctx, visit)
         if before["quest"][2]:
@@ -294,6 +344,7 @@ async def mainline(ctx, p):
         return await claim(ctx, visit, read, allow_followup)
     require(before["quest"] in ([0, 0, 0], [1, 0, 0]) and not run, "Inspect existing story checkpoint",
             "PRECONDITION_FAILED")
+    rooms.require_entry_cost(accepted_cost)
     if ctx.target_description["scene"] == "dungeon_select":
         require(before["quest"] == [1, 0, 0] and before["town"]["area"] == 7 and before["town"]["town"] == 40,
                 "Unexpected quest or entrance")
@@ -306,7 +357,7 @@ async def mainline(ctx, p):
                            "C31 sent, server acceptance missing", 9)
             stage(ctx, "accepted", accepted=True)
         await fast_gate(ctx, read)
-    last = await traverse(ctx, read, rooms.ROUTES[3169], story=True)
+    last = await traverse(ctx, read, rooms.ROUTES[3169], story=True, accept_unverified_cost=accepted_cost)
     return await claim(ctx, last, read, allow_followup)
 
 
@@ -321,7 +372,7 @@ async def finish_story(ctx, visit, read, allow_followup):
                 and checkpoint["dungeon"] == 12 and checkpoint["settled"] and checkpoint["cleared"]
                 and proof["next_quest"] in ([0, 0, 0], [1, 0, 0]), "Story checkpoint changed")
         controls = proof["controls"]
-        rows = (await extension(ctx, "quest_dialogue"))["dialogues"]
+        rows = (await semantic_read(ctx, "quest_dialogue"))["dialogues"]
         if controls["return_town"] or controls["next_task"] or controls["challenge_again"]:
             if controls["return_town"] and controls["next_task"] and not rows and proof["next_accepted"]:
                 return passed(ctx, return_town=True, next_task=True, next_accepted=True)
@@ -338,10 +389,7 @@ async def finish_story(ctx, visit, read, allow_followup):
             require(not proof["next_accepted"], "3170 already accepted, do not repeat", "RESULT_UNKNOWN")
             stage(ctx, "followup_offer")
             start = proof["offset"]
-            result = await command(ctx, await sample(ctx, "dungeon"), "click_quest_dialogue",
-                                   questId=3170, button="accept")
-            require(result.get("questId") == 3170 and result.get("status") == "dispatched",
-                    "Follow-up request unknown", "RESULT_UNKNOWN")
+            await quests.quest_decision(ctx, await sample(ctx, "dungeon"), "dialogue", 3170, "accept", row)
             await wait_for(ctx, lambda: read(start), lambda v: 31 in v["sent"] and v["next_accepted"]
                            and 31 in v["confirmed"], "Verify 3170 save before continuing", 9)
             await wait_for(ctx, lambda: quests.dialogues(ctx, 3170), lambda v: not any(r["accept"] for r in v),
@@ -355,7 +403,7 @@ async def finish_story(ctx, visit, read, allow_followup):
         identity = key, row.get("accept"), proof["dialogue_count"]
         if key and identity not in seen:
             state = await sample(ctx, "dungeon")
-            require((await extension(ctx, "quest_dialogue"))["dialogues"] == rows, "Dialogue changed")
+            require((await semantic_read(ctx, "quest_dialogue"))["dialogues"] == rows, "Dialogue changed")
             await press(ctx, state, "key", key=key)
             seen.add(identity)
         await asyncio.sleep(.42)
@@ -374,7 +422,7 @@ def schema(fields):
 def register(registry):
     behaviors = registry.entries["behavior"]
 
-    def add(key, summary, fn, params, dependencies, *, actions=(), validate=None, extra=()):
+    def add(key, summary, fn, params, dependencies, *, actions=(), validate=None, extra=(), target=None):
         name = "s9a5." + key
         entries = [behaviors["s9a5." + n, "1.0"] for n in dependencies.split()]
 
@@ -389,7 +437,8 @@ def register(registry):
         registry.add("goal", Registration(
             {"name": name, "version": "1.0", "summary": summary, "parameters_schema": params,
              "completion_contract": contract, "completion_contract_ref": {"name": name, "version": "1.0"}},
-            fn, check_goal=check, validate_parameters=validate, required_actions=union("required_actions", actions),
+            fn, check_goal=check, validate_parameters=validate, target_predicate=target,
+            required_actions=union("required_actions", actions),
             required_observations=union("required_observations"), required_native_queries=union("required_native_queries"),
             required_semantic_reads=union("required_semantic_reads"),
             required_version_properties=union("required_version_properties"),
@@ -410,12 +459,14 @@ def register(registry):
     add("accept_quest", "从任务书接取，核对客户端请求、回执与角色进度", accept_goal, schema({**actor, **quests.QUEST}),
         "enter_town select_quest quest_click", actions=("key",))
     crossing = (("town", "dungeon_select"),)
-    add("run_dungeon", "单人九房、八次直切、结算返城", dungeon,
-        schema({**actor, "dungeon_id": {"const": ORDINARY[0]}, "difficulty_index": {"const": 0}}),
+    ordinary = schema({**actor, "dungeon_id": {"const": ORDINARY[0]}, "difficulty_index": {"const": 0}})
+    ordinary["properties"]["accept_unverified_cost"] = {"const": True}
+    add("run_dungeon", "单人九房、八次直切、结算返城", dungeon, ordinary,
         route, actions=("move",), extra=crossing)
     story = schema({**actor, "quest_id": {"const": 3169}})
     story["properties"]["accept_3170"] = {"type": "boolean"}
+    story["properties"]["accept_unverified_cost"] = {"const": True}
     add("progress_mainline", "人偶玄关 3169 领取后推进至结算控件，须显式指定才能接取 3170", mainline,
         story,
         route + " damage cinematic story_move select_quest quest_click claim_dialogue",
-        actions=("move", "s9a5_town_travel"), extra=crossing)
+        actions=("move", "s9a5_kill_monsters"), target=gate_available, extra=crossing)

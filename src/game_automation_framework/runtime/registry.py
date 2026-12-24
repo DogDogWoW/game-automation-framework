@@ -82,6 +82,11 @@ class Registration:
                   "event": target.get("event_kinds"), "capability": target.get("driver_capabilities"),
                   "property": [k for k, v in (target.get("version_properties") or {}).items() if v],
                   "field": [f.get("path") for f in target.get("observation_fields") or ()]}
+        # The Runtime stops the original move by ID when generic cancellation is negotiated.
+        if "stop_action" in (actual["action"] or ()) and any(
+                item.get("kind") == "move" and item.get("cancellable") is True
+                for item in target.get("action_capabilities", ())):
+            actual["action"] = (*actual["action"], "stop_move")
         if parameters is not None and self.parameter_requirements:
             for key, values in self.parameter_requirements(parameters).items():
                 needed[key] = (*needed[key], *values)

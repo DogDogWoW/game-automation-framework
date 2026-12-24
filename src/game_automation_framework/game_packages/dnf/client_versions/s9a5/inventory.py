@@ -3,9 +3,11 @@
 from dataclasses import replace
 from functools import partial
 
+from game_automation_framework.ports import DriverRead
 from game_automation_framework.runtime.service import goal_result
 from ... import domain
-from ...scenarios.business import ID, NAME, done, extension, require, submit
+from ...driver_contracts import select_contract
+from ...scenarios.business import ID, NAME, done, semantic_read, require, submit
 from .common import register_behavior, sample, wait_for
 
 PARTS = {
@@ -17,7 +19,38 @@ PARTS = {
 }
 ITEM = {"anyOf": [{"type": "integer", "minimum": 3, "maximum": 2**32 - 2}, {"type": "null"}]}
 MAIN = dict(queries=("panels.read",), driver_capabilities=("panels.read.sameFrame",))
-SPECIAL = dict(extensions=("wearable_inventory",))
+SPECIAL = dict(required_reads=("wearable_inventory",))
+
+
+def contract_inventory_value(reply, *, scope_keys, complete=True):
+    require(isinstance(reply, dict), "Missing inventory observation")
+    value, scope = reply.get("value"), reply.get("scope")
+    require(isinstance(value, dict) and isinstance(scope, dict) and type(reply.get("complete")) is bool
+            and (reply["complete"] or not complete), "Incomplete inventory observation")
+    require(all(key in scope and key in value and type(scope[key]) is type(value[key]) and scope[key] == value[key]
+                for key in scope_keys),
+            "Inventory observation has an inconsistent scope", "STALE_CONTEXT")
+    return value
+
+
+def inventory_contract_reads(info):
+    catalog = info.get("contracts")
+    reads = {}
+    for name, key, version, args, scope, complete in (
+        ("warehouse", "warehouse.list", "1.0", (), ("characterId",), False),
+        ("warehouse_slots", "warehouse.slots", "1.0", ("ownerRef", "warehouseRef"),
+         ("ownerRef", "warehouseRef"), True),
+        ("wearable_inventory", "inventory.wearable_slots", "1.1", ("container",),
+         ("characterId", "container"), True),
+    ):
+        entry = select_contract(catalog, info, "query", key, version=version, scene="town")
+        if entry is not None:
+            reads[name] = DriverRead(entry, allowed_args=frozenset(args),
+                                     normalize=partial(contract_inventory_value, scope_keys=scope, complete=complete))
+    if not {"warehouse", "warehouse_slots"} <= reads.keys():
+        reads.pop("warehouse", None)
+        reads.pop("warehouse_slots", None)
+    return reads
 
 
 def one(rows, key, value):
@@ -68,10 +101,41 @@ async def read_main(ctx, p):
     return done(ctx, "inventory", dispatched=False, **panels)
 
 
+async def warehouse_contents(ctx, view, character_id):
+    models = view.get("warehouses")
+    require(isinstance(models, list) and all(isinstance(model, dict) for model in models),
+            "Warehouse model list is unknown")
+    stores = {"characterId": character_id}
+    for owner in ("personal", "account"):
+        model = one(models, "owner", owner)
+        refs = {key: model.get(key) for key in ("ownerRef", "warehouseRef")}
+        capacity = model.get("capacity")
+        require(model.get("container") == owner + "_vault" and type(capacity) is int and capacity >= 0
+                and all(isinstance(ref, str) and ref for ref in refs.values()), "Invalid warehouse identity")
+        value = await semantic_read(ctx, "warehouse_slots", **refs)
+        require(value.get("characterId") == character_id and all(value.get(key) == ref for key, ref in refs.items())
+                and value.get("owner") == owner and value.get("container") == model["container"]
+                and type(value.get("capacity")) is int and value["capacity"] == capacity,
+                "Warehouse changed during readback", "STALE_CONTEXT")
+        rows = value.get("slots")
+        require(isinstance(rows, list) and len(rows) == capacity and all(isinstance(row, dict)
+                and type(row.get("slot")) is int and row.get("occupancy") in {"occupied", "empty"}
+                and (row["occupancy"] == "occupied" or row.get("itemId") is None and row.get("count") is None)
+                for row in rows) and {row["slot"] for row in rows} == set(range(capacity)),
+                "Incomplete warehouse slot coverage")
+        store = {"capacity": capacity, "items": [row for row in rows if row["occupancy"] == "occupied"]}
+        if owner == "account":
+            store["gold"] = value.get("warehouseGold")
+        stores[owner] = store
+    return stores
+
+
 async def warehouse(ctx, p):
     await sample(ctx, "town")
-    view = await extension(ctx, "warehouse")
-    require(view.get("characterId") == p["character_id"], "Wrong warehouse owner", "STALE_CONTEXT")
+    view = await semantic_read(ctx, "warehouse")
+    require(type(view.get("characterId")) is int and view["characterId"] == p["character_id"],
+            "Wrong warehouse owner", "STALE_CONTEXT")
+    view = await warehouse_contents(ctx, view, p["character_id"])
     for name in ("personal", "account"):
         store = view.get(name) or {}
         size, rows = store.get("capacity"), store.get("items")
@@ -86,7 +150,7 @@ async def warehouse(ctx, p):
 
 
 async def special(ctx, group, owner):
-    view = await extension(ctx, "wearable_inventory", container=group)
+    view = await semantic_read(ctx, "wearable_inventory", container=group)
     require(view.get("characterId") == owner and view.get("container") == group,
             "Unexpected wearable inventory owner or category", "STALE_CONTEXT")
     data = view.get("inventory") or {}
@@ -151,6 +215,14 @@ def valid_source(group, p):
 
 async def wear(ctx, p, *, group):
     state = await sample(ctx, "town")
+    options = ctx.target_description.get("version_properties", {}).get("s9a5_wear_options")
+    if options is not None:
+        parts = options.get("partsByContainer")
+        allowed = parts.get(group) if isinstance(parts, dict) else None
+        rune_return = p["worn_slot"].startswith("rune_") and p["bag_item_id"] is None
+        require(isinstance(allowed, list) and p["worn_slot"] in allowed
+                and (not rune_return or options.get("runeAutoReturn") is True),
+                "The current Driver does not support this wearable part or return mode", "UNSUPPORTED_CAPABILITY")
     before = await pair(ctx, p, group)
     require(before[:2] == (p["bag_item_id"], p["worn_item_id"]), "Stale inventory pair", "PRECONDITION_FAILED")
     async def stored():
@@ -208,7 +280,7 @@ def register(registry):
         "worn_slots": {"type": "array", "minItems": 1, "uniqueItems": True, "items": {"enum": PARTS["main"].split()}},
     }, "inventory", **MAIN)
     register_behavior(registry, "warehouse", "读取个人金库、账号金库与金币", warehouse,
-                      {"character_id": ID}, "inventory", extensions=("warehouse",))
+                      {"character_id": ID}, "inventory", required_reads=("warehouse", "warehouse_slots"))
     register_behavior(registry, "wearables", "读取宠物、护石符文或玉石背包", read_special,
                       {"character_id": ID, "container": {"enum": ["pet", "talisman", "jade"]}}, "wear", **SPECIAL)
     for group, limits in {"main": (9, 64), "avatar": (0, 119), "pet": (0, 215),

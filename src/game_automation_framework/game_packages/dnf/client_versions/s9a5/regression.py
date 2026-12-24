@@ -13,7 +13,9 @@ def proof(stage, problem, data):
     scenes = [a["values"] for a in data["scene_state"]]
     packets = set(last.get("confirmed", ()))
     controls = last.get("controls", {})
-    waypoint = ("gate_arrival" in stages and "s9a5_town_travel" in actions and
+    walked = any(row["stage"] == "gate_arrival" and row.get("assertions", {}).get("walking_steps", 0) > 0
+                 for row in data["business_check"]) and actions.get("move", {}).get("released") is True
+    waypoint = ("gate_arrival" in stages and walked and
                 any(abs(pos.get("x", 0) - 1010) <= 8 and abs(pos.get("y", 0) - 214) <= 8
                     for s in scenes if (pos := s.get("/position"))))
     mapped = "fast_gate" if stage == "story_gate" else stage

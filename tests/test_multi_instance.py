@@ -172,13 +172,15 @@ class MultiInstancePipeTests(unittest.IsolatedAsyncioTestCase):
 
         open_inventory = {"kind": "set_panel_open", "panel": "inventory", "open": True}
         close_inventory = {**open_inventory, "open": False}
-        # The two alternate roots deliberately allocate their handles by local generation.
+        # New fixtures qualify a local generation by instance. Compare both parts.
         deadline = loop.time() + 5
         await asyncio.gather(*(act(self.driver, target, open_inventory, deadline) for target in (alternate, peer)))
         left, right = await asyncio.gather(*(inventory_state(self.driver, target, deadline)
                                               for target in (alternate, peer)))
-        self.assertEqual(left, right)
-        self.assertIsNotNone(left["windowRef"])
+        self.assertTrue(left["open"] and right["open"])
+        self.assertEqual(left["scope"], right["scope"])
+        self.assertNotEqual(left["windowRef"], right["windowRef"])
+        self.assertEqual(left["windowRef"].rsplit("/", 1)[1], right["windowRef"].rsplit("/", 1)[1])
         selector = {"kind": "xui", "id": ALTERNATE_LAYOUT}
         snapshot = await self.driver.xui_observe(alternate, selector=selector, deadline=deadline)
         with self.assertRaises(ApiFault) as cross_instance:
@@ -188,7 +190,7 @@ class MultiInstancePipeTests(unittest.IsolatedAsyncioTestCase):
         await act(self.driver, alternate, close_inventory, deadline)
         self.assertEqual(await inventory_state(self.driver, peer, deadline), right)
         self.assertEqual(await inventory_state(self.driver, alternate, deadline),
-                         {"open": False, "windowRef": None})
+                         {"open": False, "windowRef": None, "scope": {"character": "QA", "scene": "town"}})
 
     async def test_disconnected_target_does_not_break_peer(self):
         _, alternate, peer = self.targets
@@ -197,7 +199,7 @@ class MultiInstancePipeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApiFault):
             await inventory_state(self.driver, alternate, deadline)
         self.assertEqual(await inventory_state(self.driver, peer, deadline),
-                         {"open": False, "windowRef": None})
+                         {"open": False, "windowRef": None, "scope": {"character": "QA", "scene": "town"}})
 
     async def test_control_contention_and_cancel_are_instance_scoped(self):
         from game_automation_framework.diagnostics import Diagnostics
@@ -213,10 +215,8 @@ class MultiInstancePipeTests(unittest.IsolatedAsyncioTestCase):
         await runtime.initialize()
         self.addAsyncCleanup(runtime.close)
         deadline = asyncio.get_running_loop().time() + 5
-        adapter = await self.driver._find(first, deadline)
         # Fixture setup supplies town identity for the real movement behavior.
-        await self.driver._rpc(adapter, "extension", {"name": "mock.navigation", "args": {"scene": "town"}},
-                               deadline, expected=first["client_instance_id"])
+        await act(self.driver, first, {"kind": "mock.navigation", "scene": "town"}, deadline)
 
         def request(target, name, parameters):
             return {"target": target, "behavior": {"name": name, "version": "1.0"},

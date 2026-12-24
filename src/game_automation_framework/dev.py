@@ -563,6 +563,7 @@ def _main(argv):
     parser.add_argument("--request", type=Path)
     parser.add_argument("--goal")
     parser.add_argument("--accept-3170", action="store_true")
+    parser.add_argument("--accept-unverified-cost", action="store_true")
     parser.add_argument("--run-id")
     parser.add_argument("--reference-run")
     parser.add_argument("--samples", nargs=3)

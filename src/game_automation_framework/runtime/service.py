@@ -398,9 +398,7 @@ class Execution:
         self.guard()
         client = self.runtime.client
         received = []
-        finish = getattr(client, "finish_subscription", None)
-        legacy = _has_client_methods(client, "drain_events", "unsubscribe")
-        if not _has_client_methods(client, "subscribe") or not (callable(finish) or legacy):
+        if not _has_client_methods(client, "subscribe", "finish_subscription"):
             yield received
             return
 
@@ -422,16 +420,9 @@ class Execution:
         finally:
             try:
                 deadline = monotonic() + .35
-                if callable(finish):
-                    events, failure = await finish(self.target, subscription, deadline=deadline)
-                    if failure is not None:
-                        remember_gap(failure=failure)
-                else:
-                    # In-process fixture ports lack a shared pipe and close fence.
-                    try:
-                        events = await client.drain_events(self.target, subscription)
-                    finally:
-                        await client.unsubscribe(self.target, subscription, deadline=deadline)
+                events, failure = await client.finish_subscription(self.target, subscription, deadline=deadline)
+                if failure is not None:
+                    remember_gap(failure=failure)
                 for event in events:
                     if event.get("kind") == "events.gap":
                         remember_gap(event=event)
@@ -539,10 +530,13 @@ class Execution:
         return valid_until is not None and perf_counter() <= valid_until
 
     def new_binding(self, body):
+        holds_input = any(item.get("kind") == body["kind"] and item.get("holds_input") is True
+                          for item in self.target_description.get("action_capabilities", ()))
         return {"operation_id": uuid4().hex, "parent_operation_id": self.root_operation_id,
                 "target": self.target, "action_id": f"{time_ns() // 1_000_000}:{uuid4()}",
                 "context_ref": self.context_ref, "action": body,
                 "native_stop_action": "stop_action" in self.target_description.get("actions", ()),
+                "holds_input": holds_input,
                 "driver_identity": {key: self.target_description.get(key) for key in ("driver", "build")}}
 
     def mark(self, binding, phase, detail=None):
@@ -816,7 +810,8 @@ class Execution:
         kind = binding["action"]["kind"]
         detail = receipt.get("detail") or {}
         transport = detail.get("transport")
-        if kind not in _HELD_INPUTS and (kind not in conditional_inputs or transport == "direct"):
+        if (not binding.get("holds_input") and kind not in _HELD_INPUTS
+                and (kind not in conditional_inputs or transport == "direct")):
             return "not_held"
         if binding.get("native_stop_action") is True and detail.get("released") is True:
             return "released"
@@ -879,7 +874,8 @@ class Execution:
                                 break
                         stop_sent = True
                         await self._stop_original(binding, deadline, stop_kind)
-                    elif not stop_sent and original_kind not in (_HELD_INPUTS | self.runtime.registry.conditional_inputs):
+                    elif (not stop_sent and not binding.get("holds_input")
+                          and original_kind not in (_HELD_INPUTS | self.runtime.registry.conditional_inputs)):
                         # Legacy drivers expose no way to interrupt these actions.
                         break
                     receipt = await self._await_original(binding, deadline, cursor, delay, cleanup=True)

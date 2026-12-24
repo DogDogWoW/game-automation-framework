@@ -152,13 +152,13 @@ def adapters():
 def resolve(cfg, version=None, *, registry=None):
     registry = adapters() if registry is None else registry
     configured = cfg.get("game_version")
-    if not configured and "versions" not in cfg and cfg and registry.get(client_versions.LEGACY_DEVELOPMENT_VERSION):
-        configured = client_versions.LEGACY_DEVELOPMENT_VERSION
     if configured and version and version != configured:
         raise ValueError("Wrong game version for this deployment")
-    if not version and not configured and cfg.get("versions"):
-        raise ValueError("Specify --game-version for a multi-version configuration")
-    key = version or configured or client_versions.LEGACY_DEVELOPMENT_VERSION
+    key = version or configured
+    if not key:
+        if "versions" in cfg or len(registry) != 1:
+            raise ValueError("Specify --game-version for a multi-version configuration")
+        key = next(iter(registry))
     if key not in registry:
         raise ValueError("Unknown development version")
     if "versions" in cfg:

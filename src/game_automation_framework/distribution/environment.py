@@ -53,13 +53,17 @@ def profile():
 
 def init(args):
     game = args.game.replace("-", "_")
-    names = [p for p, pair in PROFILES.items() if pair[0] == game and args.version in (None, pair[1])]
+    names = [p for p, pair in PROFILES.items() if pair[0] == game and (
+        args.version in (None, pair[1]) or pair[1] is None and re.fullmatch(SEMVER, args.version))]
     if len(names) != 1 or CONFIG.exists() or LOCK.exists():
         raise ValueError("项目已存在或游戏版本无效")
     name = names[0]
     game, version = PROFILES[name]
     packages = ["driver.core", "framework.core", "game.signal_garden" if game == "signal_garden" else "game.dnf"]
-    config = (f'[project]\ngame = "{game}"\nversion = "{version}"\n\n[components]\ndriver = "stable"\n'
+    # Signal Garden ships with the Driver. An explicit version pins that component.
+    game_version = f'version = "{version}"\n' if version else ""
+    driver = args.version if version is None and args.version else "stable"
+    config = (f'[project]\ngame = "{game}"\n{game_version}\n[components]\ndriver = "{driver}"\n'
               + ('knowledge = "stable"\n' if args.with_knowledge else "")
               + f'\n[knowledge]\npackages = {json.dumps(packages)}\n')
     if not args.dry_run:
@@ -75,20 +79,24 @@ def init(args):
 
 def lockfile(path=LOCK):
     data = read_json(path)
-    if data.get("schema_version") != "1.0" or data["profile"] != profile() or data["platform"] != "windows-x64":
+    name = profile()
+    if data.get("schema_version") != "1.0" or data["profile"] != name or data["platform"] != "windows-x64":
         raise ValueError("项目与锁文件的格式、平台或适配不一致")
     components = data["components"]
     for kind, source in components.items():
         if kind not in ("driver", "knowledge", "content") or clean(source, kind) != source:
             raise ValueError("锁文件中的组件清单无效")
         if kind != "content" and source.get("origin") != "external":
-            expected = {"driver": {"tools", profile()}, "knowledge": {"wheel", "requirements"}}[kind]
+            expected = {"driver": {"tools", name}, "knowledge": {"wheel", "requirements"}}[kind]
             if {a["id"] for a in source["assets"]} != expected:
                 raise ValueError("锁文件组件不完整")
     if (data.get("status") not in {"verified", "compatible"}
             or data.get("status") == "verified" and not re.fullmatch(DIGEST, data.get("revision") or "")):
         raise ValueError("锁文件缺少有效的配套修订标识")
-    if data["protocols"] != protocols(components) or assess(components, profile())[0] != "compatible":
+    status, reason = assess(components, name)
+    if status != "compatible":
+        raise ValueError(reason)
+    if data["protocols"] != protocols(components, name):
         raise ValueError("锁定的组件契约不兼容")
     return data
 
@@ -215,7 +223,7 @@ def resolve(args):
         raise ValueError(status + " " + reason)
     data = old if unchanged else {
         "schema_version": "1.0", "profile": name, "framework": FRAMEWORK, "platform": "windows-x64",
-        "components": components, "protocols": protocols(components), "status": status,
+        "components": components, "protocols": protocols(components, name), "status": status,
         "revision": fingerprint(baseline) if verified else None,
     }
     return data, directories

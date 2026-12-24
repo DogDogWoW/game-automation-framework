@@ -104,7 +104,7 @@ async def inspect(ctx, p):
     before = await business.sample(ctx, ("town",), character, (CHANNEL,))
     connected = before["values"].get(CHANNEL)
     before_window = await windows.hud_view(ctx, "channel_selection")
-    directory = await business.extension(ctx, DIRECTORY)
+    directory = await business.semantic_read(ctx, DIRECTORY)
     native_after, notice = {}, None
     facts = {"character": character, "connected": connected,
              "directory": {"ready": directory.get("catalogueReady"), "entries": directory.get("channels", []),
@@ -113,7 +113,7 @@ async def inspect(ctx, p):
              "displayed_lists": []}
     if before_window["open"]:
         has_native_rows = NATIVE_VIEW in ctx.target_description.get("semantic_reads", ())
-        native_before = await business.extension(ctx, NATIVE_VIEW) if has_native_rows else None
+        native_before = await business.semantic_read(ctx, NATIVE_VIEW) if has_native_rows else None
         window_snapshot = await presented(ctx, {"role": "window"})
         ref = window_snapshot["snapshot_ref"]
         roots = window_snapshot["document"]["matches"]
@@ -154,7 +154,7 @@ async def inspect(ctx, p):
                     notice = requirements.pop()
             facts["selected_area_admission"] = {"status": "blocked" if notice else "unknown", "notice": notice}
         if has_native_rows:
-            native_after = await business.extension(ctx, NATIVE_VIEW)
+            native_after = await business.semantic_read(ctx, NATIVE_VIEW)
             business.require(native_after == native_before, "The native channel selection changed while reading")
             facts["active_tab_index"] = native_after.get("tabIndex")
             if len(facts["displayed_lists"]) == 1 and native_after.get("rowsReady") is True:
@@ -175,6 +175,6 @@ async def inspect(ctx, p):
 def register(registry):
     entry = business.behavior(
         "channel.inspect", "整理当前频道、可见区域和按显示标题定位的频道列表",
-        inspect, business.OWNER, actions=(), extensions=(DIRECTORY, windows.DIRECTORY), paths=(),
+        inspect, business.OWNER, actions=(), required_reads=(DIRECTORY, windows.DIRECTORY), paths=(),
     )
     registry.add("behavior", replace(entry, read_only=True, target_predicate=requires_scope("channel_selection")))

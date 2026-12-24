@@ -26,6 +26,86 @@ def test_only_accepted_route_parameters():
     assert "direct_room" in goals["s9a5.run_dungeon", "1.0"].required_version_properties
 
 
+@pytest.mark.parametrize("fault,expected_moves", [
+    (None, 2), ("no_progress", 1), ("drift", 1), ("release", 1), ("actor", 1),
+    ("unstable", 0), ("stale", 0), ("area", 0), ("input", 0), ("missing", 0),
+])
+def test_west_coast_walk_rechecks_position_after_each_release(monkeypatch, fault, expected_moves):
+    target = dict(actions=["move"], native_movement=True, sampling_freshness=fault != "missing",
+                  driver_capabilities=["state.position"])
+    entry = build_registry(["s9a5"]).entries["goal"]["s9a5.progress_mainline", "1.0"]
+    assert entry.target_predicate(target) is (fault != "missing")
+    moves = []
+
+    def values():
+        x, y = [(950, 250), (950, 214), (1010, 214)][len(moves)]
+        if fault == "drift" and moves:
+            x -= 30
+        if fault == "no_progress":
+            y = 250
+        return {"/scene": "town", "/modal": "unknown", "/position": dict(x=x, y=y),
+                "/details/actor_ref": "changed" if fault == "actor" and moves else "one",
+                "/details/control_epoch": 3, "/details/input_release_unconfirmed": fault == "input"}
+
+    async def observe(fields, **options):
+        assert options == dict(max_age_ms=0, freshness_fields=("/position",))
+        result = values()
+        if fault == "unstable":
+            result["/position"]["x"] += 2
+        return {"fields": {k: dict(value=result[k], availability="known") for k in fields}}, None
+
+    async def submit(ctx, state, kind, direction, durationMs):
+        assert kind == "move" and 0 < durationMs <= 800
+        moves.append(direction)
+        return dict(status="dispatched", detail=dict(released=fault != "release", releaseInterrupted=False,
+                    heldMs=durationMs, appliedFrames=5, transport="direct", dispatched=True))
+
+    crossing = AsyncMock()
+    monkeypatch.setattr(workflows, "submit", submit)
+    monkeypatch.setattr(workflows, "walk", crossing)
+    monkeypatch.setattr(workflows, "dismiss", AsyncMock())
+    monkeypatch.setattr(workflows.asyncio, "sleep", AsyncMock())
+    read = AsyncMock(return_value={"town": {"town": 40, "area": 3 if fault == "area" else 7}})
+    ctx = SimpleNamespace(target_description=target, context_ref="session", save=Mock(), observe=observe,
+                          scene_state=AsyncMock(side_effect=lambda fields: (dict(context_ref="session", values=values()), None)),
+                          sample_is_fresh=Mock(return_value=fault != "stale"))
+    if fault:
+        with pytest.raises(ApiFault):
+            asyncio.run(workflows.fast_gate(ctx, read))
+        crossing.assert_not_awaited()
+    else:
+        asyncio.run(workflows.fast_gate(ctx, read))
+        crossing.assert_awaited_once_with(ctx, "right", 1200)
+        assert moves == ["up", "right"]
+        assert read.await_count == 3
+    assert len(moves) == expected_moves
+
+
+def test_gate_regression_needs_both_released_movement_and_independent_coordinates():
+    from game_automation_framework.game_packages.dnf.client_versions.s9a5.regression import proof
+
+    data = {"verification_read": [{}], "town_readback": [], "business_check": [{"stage": "fast_gate"},
+            {"stage": "gate_arrival", "assertions": {"walking_steps": 2}}],
+            "operation": [{"phase": "receipt", "binding": {"action": {"kind": "move"}},
+                          "detail": {"status": "dispatched", "detail": {"released": True}}}],
+            "scene_state": [{"values": {"/position": {"x": 1010, "y": 214}}}]}
+    assert proof("story_gate", "Town position missing", data) == "fast_gate"
+    assert proof("story_gate", "Town position missing", dict(data, operation=[])) is None
+    assert proof("story_gate", "Town position missing", dict(data, scene_state=[])) is None
+
+
+def test_gate_does_not_cross_after_unconfirmed_movement(monkeypatch):
+    ctx = SimpleNamespace(target_description={"native_movement": True, "sampling_freshness": True,
+                                             "driver_capabilities": ["state.position"]}, save=Mock())
+    monkeypatch.setattr(workflows, "dismiss", AsyncMock())
+    monkeypatch.setattr(workflows, "walk_to_gate", AsyncMock(side_effect=ApiFault("RESULT_UNKNOWN", "lost")))
+    monkeypatch.setattr(workflows, "walk", AsyncMock())
+    with pytest.raises(ApiFault, match="lost"):
+        asyncio.run(workflows.fast_gate(ctx, AsyncMock()))
+    workflows.walk_to_gate.assert_awaited_once()
+    workflows.walk.assert_not_awaited()
+
+
 def test_wait_for_town_panel_without_reselecting_and_reject_wrong_actor():
     ctx = SimpleNamespace(deadline=perf_counter()+3, native_query=AsyncMock(side_effect=[
         ({"character": None}, None), ({"character": "Hero", "status": "loaded"}, None),
@@ -73,10 +153,9 @@ def test_story_exit_never_uses_shortcuts_even_with_stale_dialogue(monkeypatch):
     monkeypatch.setattr(workflows.asyncio, "sleep", AsyncMock())
     press = AsyncMock()
     monkeypatch.setattr(workflows, "press", press)
-    monkeypatch.setattr(workflows, "command", press)
     offer = {"dialogues": [{"questId": 3170, "accept": True, "complete": False}]}
     empty = {"dialogues": []}
-    monkeypatch.setattr(workflows, "extension", AsyncMock(side_effect=[offer, empty, empty, offer]))
+    monkeypatch.setattr(workflows, "semantic_read", AsyncMock(side_effect=[offer, empty, empty, offer]))
     proof = dict(quest=[1, 1, 1], next_quest=[1, 0, 0], next_accepted=True,
                  run=dict(map=57911, dungeon=12, settled=True, cleared=True))
     partial = settlement_controls(["是否继续？", "开始下个任务（空格）"])

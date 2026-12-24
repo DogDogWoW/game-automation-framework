@@ -20,11 +20,9 @@ def driver_state_profile(info, version):
     if "scene.room_enemies_changed" in info.get("eventKinds", ()):
         fields.add(_VISIT_FIELD)
 
-    def describe(snapshot):
+    def describe(_snapshot):
         return {"town_walk": town_walk,
-                "dungeon_position_after_stop": "actor.dungeon_position_after_stop" in capabilities,
-                "diagonal_movement": ("act.move.diagonal" in capabilities
-                                      or (snapshot.get("scene") == "town" and "act.move.native" in capabilities))}
+                "dungeon_position_after_stop": "actor.dungeon_position_after_stop" in capabilities}
 
     inventory = version.xui_scopes.get("inventory")
     return {"field_aliases": _FIELDS, "state_fields": frozenset(fields), "context_paths": _CONTEXT_PATHS,

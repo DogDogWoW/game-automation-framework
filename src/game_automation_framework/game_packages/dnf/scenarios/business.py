@@ -18,7 +18,6 @@ NAME = {"type": "string", "minLength": 1, "maxLength": 128}
 ID = {"type": "integer", "minimum": 1, "maximum": 2**32 - 1}
 BYTE = {"type": "integer", "minimum": 0, "maximum": 255}
 OWNER = {"character": NAME}
-ITEM = {**OWNER, "item_id": ID, "reinforcement": BYTE, "refinement": BYTE}
 ITEM_FIELDS = ("occupancy", "itemId", "instanceId", "reinforcement", "refinement")
 PANELS = ("equipment", "inventory", "avatar", "skillbar")
 
@@ -29,7 +28,7 @@ def require(condition, message, code="EVIDENCE_GAP"):
 
 
 def behavior(name, summary, execute, fields, *, actions, optional=(), events=(), queries=(),
-             extensions=(), transition=None, paths=("client_business_entry",), release=None, driver_capabilities=()):
+             required_reads=(), transition=None, paths=("client_business_entry",), release=None, driver_capabilities=()):
     descriptor = {
         "name": name, "version": "1.0", "summary": summary,
         "parameters_schema": {"type": "object", "properties": fields,
@@ -44,7 +43,7 @@ def behavior(name, summary, execute, fields, *, actions, optional=(), events=(),
                          "releases_owned_inputs": release is not None, "rolls_back_effects": False},
     }
     return Registration(descriptor, execute, required_actions=actions, required_observations=("state",),
-                        required_native_queries=queries, required_semantic_reads=extensions,
+                        required_native_queries=queries, required_semantic_reads=required_reads,
                         required_event_kinds=events, allow_context_transition=transition, confirm_release=release,
                         required_driver_capabilities=driver_capabilities)
 
@@ -78,7 +77,7 @@ async def event(ctx, kind, filters, cursor, *, timeout_ms=15_000):
     return reply
 
 
-async def extension(ctx, name, **args):
+async def semantic_read(ctx, name, **args):
     reply, _ = await ctx.native_query("semantic.read", {"name": name, "args": args})
     return reply
 
@@ -132,7 +131,7 @@ async def select_character(ctx, p):
         await character_panels(ctx, None, "not_loaded")
     ready_sample = await sample(ctx, ("character_select",), fields=(ready,))
     require(ready_sample["values"].get(ready) is True, "Character roster is not ready", "PRECONDITION_FAILED")
-    roster = await extension(ctx, "character_roster")
+    roster = await semantic_read(ctx, "character_roster")
     require(sum(row.get("name") == character for row in roster.get("characters", ())) == 1,
             "Target character is not unique in the current roster", "PRECONDITION_FAILED")
     start = await sample(ctx, ("character_select",), fields=(ready,))
@@ -196,44 +195,22 @@ async def equip(ctx, p):
     return done(ctx, "equipment_equipped", item=identity, inventory_slot=bag, equipment_slot=worn)
 
 
-async def unequip(ctx, p):
-    character = p["character"]
-    identity = equipment_identity(p)
-    await sample(ctx, ("town",), character)
-    prior = await slot(ctx, character, "equipment", "weapon", ITEM_FIELDS)
-    require(matching_item(prior, identity), "The equipped weapon differs from the request", "PRECONDITION_FAILED")
-    if prior.get("instanceId") is not None:
-        identity["instanceId"] = prior["instanceId"]
-    start = await sample(ctx, ("town",), character)
-    receipt = await submit(ctx, start, "unequip_weapon", **item_args(p))
-    detail = receipt.get("detail", {})
-    require(dungeon.matches({"transport": "direct", "wornSlot": "weapon", "expectedItemId": p["item_id"]}, detail)
-            and isinstance(detail.get("slot"), str), "Unequip receipt did not identify the destination")
-    await event(ctx, "equipment.unequipped", {"character": character, "slot": "weapon", "before": identity},
-                start["cursor"])
-    after = await slot(ctx, character, "equipment", "weapon", ITEM_FIELDS)
-    returned = await slot(ctx, character, "inventory", detail["slot"], ITEM_FIELDS)
-    require(after.get("occupancy") == "empty" and matching_item(returned, identity),
-            "Empty weapon slot and returned item did not reconcile")
-    await sample(ctx, ("town",), character, before=False)
-    return done(ctx, "weapon_unequipped", item=identity, inventory_slot=detail["slot"])
-
-
 async def enter_dungeon(ctx, p):
     character = p["character"]
+    authorization = dungeon.action_authorization(ctx, p, "enter_selected_dungeon")
     selection = {"dungeonId": p["dungeon_id"], "difficultyIndex": p["difficulty_index"]}
     start = await sample(ctx, ("dungeon_select",), character)
-    catalogue = await extension(ctx, dungeon.DUNGEON_CATALOGUE)
+    catalogue = await semantic_read(ctx, dungeon.DUNGEON_CATALOGUE)
     if catalogue.get("selected") != selection:
         require(any(dungeon.matches(selection, row) for row in catalogue.get("candidates", ())),
                 "Requested dungeon and difficulty are unavailable", "PRECONDITION_FAILED")
         start = await sample(ctx, ("dungeon_select",), character)
         receipt = await submit(ctx, start, "select_dungeon", **selection)
         require(dungeon.matches(selection, receipt.get("detail", {})), "Dungeon selection receipt differs")
-        catalogue = await extension(ctx, dungeon.DUNGEON_CATALOGUE)
+        catalogue = await semantic_read(ctx, dungeon.DUNGEON_CATALOGUE)
     require(catalogue.get("selected") == selection, "Dungeon selection did not read back")
     start = await sample(ctx, ("dungeon_select",), character)
-    await submit(ctx, start, "enter_selected_dungeon", **selection)
+    await submit(ctx, start, "enter_selected_dungeon", **selection, **authorization)
     owner = {"character": character, "dungeonId": p["dungeon_id"]}
     entered = await event(ctx, "scene.dungeon_entered", owner, start["cursor"])
     run, room = entered["data"].get("runId"), entered["data"].get("mapIndex")
@@ -248,6 +225,9 @@ async def enter_dungeon(ctx, p):
 
 async def leave_dungeon(ctx, p):
     character, run = p["character"], p["run_id"]
+    if p["mode"] == "abandon":
+        abandon = dungeon.action_authorization(ctx, p, "abandon_dungeon")
+        confirm_authorization = dungeon.action_authorization(ctx, p, "confirm_abandon_dungeon")
     start = await sample(ctx, ("dungeon",), character, RUN_FIELDS)
     state = start["values"]
     require(state.get(dungeon.RUN) == run and state.get(dungeon.READY) is True
@@ -260,7 +240,7 @@ async def leave_dungeon(ctx, p):
     if p["mode"] == "abandon":
         require("/details/dungeon_clear_map_index" in state and clear is None,
                 "An uncleared run is required", "PRECONDITION_FAILED")
-        await submit(ctx, start, "abandon_dungeon", expectedRunId=run)
+        await submit(ctx, start, "abandon_dungeon", expectedRunId=run, **abandon)
         exit_event = await event(ctx, ("scene.dungeon_abandon_confirmation_ready", "scene.dungeon_exited"),
                                  filters, cursor)
         if exit_event["kind"] == "scene.dungeon_abandon_confirmation_ready":
@@ -268,12 +248,12 @@ async def leave_dungeon(ctx, p):
             confirm = await sample(ctx, ("dungeon",), character, RUN_FIELDS)
             require(dungeon.matches({field: state[field] for field in RUN_FIELDS}, confirm["values"]),
                     "Run changed at abandon confirmation")
-            await submit(ctx, confirm, "confirm_abandon_dungeon", expectedRunId=run)
+            await submit(ctx, confirm, "confirm_abandon_dungeon", expectedRunId=run, **confirm_authorization)
             exit_event = await event(ctx, "scene.dungeon_exited", filters, confirm["cursor"])
         require(exit_event["data"].get("clearMapIndex") is None, "Abandon exited after the run was cleared")
         cursor = exit_event["eventSeq"]
     else:
-        controls = await extension(ctx, dungeon.RESULT_CONTROLS, expectedRunId=run)
+        controls = await semantic_read(ctx, dungeon.RESULT_CONTROLS, expectedRunId=run)
         require(clear == state[dungeon.MAP]
                 and dungeon.matches({"runId": run, "mapIndex": clear, "controls": {"stage": 10}}, controls),
                 "Settled dungeon must be ready to return", "PRECONDITION_FAILED")
@@ -358,27 +338,13 @@ def register(registry):
                  {**OWNER, "expected_current_character": NAME}, optional=("expected_current_character",),
                  actions=("select_character", "return_to_character_selection"),
                  events=("scene.character_select_ready", "scene.character_entered"), queries=("panels.read",),
-                 extensions=("character_roster",), transition=character_transition),
-        behavior("equipment.equip", "穿戴指定背包装备并核对目标和来源槽位", equip,
-                 {**ITEM, "inventory_slot": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,3})$"},
-                  "equipment_slot": NAME}, actions=("equip_inventory_item",),
-                 events=("equipment.equipped",), queries=("panel.read",),
-                 driver_capabilities=("act.equip_inventory_item.expected_worn_slot",)),
-        behavior("equipment.unequip_weapon", "卸下指定武器并确认回到背包", unequip, ITEM,
-                 actions=("unequip_weapon",), events=("equipment.unequipped",), queries=("panel.read",)),
+                 required_reads=("character_roster",), transition=character_transition),
         behavior("dungeon.enter", "选择指定普通副本和难度并核对首房就绪", enter_dungeon,
-                 {**OWNER, "dungeon_id": ID, "difficulty_index": BYTE},
+                 {**OWNER, "dungeon_id": ID, "difficulty_index": BYTE, dungeon.ACCEPT_COST: {"type": "boolean"}},
+                 optional=(dungeon.ACCEPT_COST,),
                  actions=("select_dungeon", "enter_selected_dungeon"),
-                 extensions=(dungeon.DUNGEON_CATALOGUE,), events=("scene.dungeon_entered", "scene.room_ready"),
+                 required_reads=(dungeon.DUNGEON_CATALOGUE,), events=("scene.dungeon_entered", "scene.room_ready"),
                  transition=dungeon.allow_transition),
-        behavior("dungeon.leave", "主动离开指定副本轮次或在结算后返回城镇", leave_dungeon,
-                 {**OWNER, "run_id": {"type": "integer", "minimum": 1, "maximum": 2**64 - 1},
-                  "mode": {"enum": ["abandon", "settled"]}},
-                 actions=("abandon_dungeon", "confirm_abandon_dungeon", "return_to_town"),
-                 extensions=(dungeon.RESULT_CONTROLS,),
-                 events=("scene.dungeon_abandon_confirmation_ready", "scene.dungeon_exited",
-                         "scene.dungeon_returned"), transition=dungeon.allow_transition,
-                 paths=("client_business_entry", "input"), release=dungeon.confirm_release),
         shortcut,
     )
     for entry in entries:

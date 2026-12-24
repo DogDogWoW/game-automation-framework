@@ -11,7 +11,13 @@ def test_negotiated_version_and_common_capabilities():
     info = dict(api=dict(major=1, minor=7, extra="ok"), driverVersion="4.7.0",
                 capabilities=["state.read", "new"])
     _check_protocol(session, info)
-    assert _negotiated_info(session, info)["capabilities"] == ["state.read"]
+    shared = {"kind": "shared", "category": "ui"}
+    session.update(eventKinds=["shared", "session_only"], eventCapabilities=[shared, {"kind": "session_only"}])
+    info.update(eventKinds=["shared", "info_only"], eventCapabilities=[shared, {"kind": "info_only"}])
+    negotiated = _negotiated_info(session, info)
+    assert negotiated["capabilities"] == ["state.read"]
+    assert negotiated["apiVersion"] == {"major": 1, "minor": 2}
+    assert negotiated["eventKinds"] == ["shared"] and negotiated["eventCapabilities"] == [shared]
     with pytest.raises(ApiFault):
         _check_protocol(session, dict(info, api=dict(major=1, minor=6)))
 

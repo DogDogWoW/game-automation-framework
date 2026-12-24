@@ -1,6 +1,6 @@
 
 """Validate explicitly supplied native tools and offline Driver archives."""
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 import re
 import shutil
@@ -10,8 +10,8 @@ import zipfile
 
 from .compatibility import FILES, PROFILES
 from .environment import LOCAL
-from .installer import cached, digest, matches, run_json, write
-from .manifest import DIGEST, SEMVER, fingerprint
+from .installer import archive_contract_files, cached, digest, directory_contract_files, matches, run_json, write
+from .manifest import DIGEST, DNF_PROFILES, SEMVER, dnf_generation, fingerprint
 
 
 BINDING = LOCAL / "driver-external.json"
@@ -45,7 +45,10 @@ def _version(tool):
             or any(not isinstance(item, str) or not re.fullmatch(r"[0-9]+\.[0-9]+", item)
                    for item in agent)):
         raise ValueError("Driver 工具须提供有效的软件版本、Agent API 1.2 和 Driver API 1.1")
-    return version, {"agent_api": list(dict.fromkeys(agent)), "driver_api": driver}
+    provides = {"agent_api": list(dict.fromkeys(agent)), "driver_api": driver}
+    if "dnf_contracts" in info:
+        provides["dnf_contracts"] = dnf_generation(info["dnf_contracts"])
+    return version, provides
 
 
 def bind(directory: Path, profile: str, *, dry_run: bool) -> dict:
@@ -62,6 +65,9 @@ def bind(directory: Path, profile: str, *, dry_run: bool) -> dict:
             source.seek(0)
             hashes[name] = file_digest(source, "sha256").hexdigest()
     version, provides = _version(directory / tool)
+    if profile in DNF_PROFILES and "dnf_contracts" in provides:
+        hashes.update({name: sha256(content).hexdigest()
+                       for name, content in directory_contract_files(directory).items()})
     data = {"origin": "external", "profile": profile, "version": version, "provides": provides, "files": hashes}
     if not dry_run:
         write(BINDING, {"directory": str(directory), **data})
@@ -110,11 +116,15 @@ def from_archives(files: list[Path], digests: list[str], profile: str) -> dict:
         try:
             assets = [_archive(path, hash_value, profile, candidate)
                       for path, hash_value in zip(files, digests, strict=True)]
+            if {item["id"] for item in assets} != {"tools", profile}:
+                raise ValueError("需要工具 ZIP 和当前游戏适配 ZIP")
+            version, provides = _version(candidate)
+            if "dnf_contracts" in provides:
+                tools_zip = files[0] if assets[0]["id"] == "tools" else files[1]
+                with zipfile.ZipFile(tools_zip) as package:
+                    archive_contract_files(package)
         except (zipfile.BadZipFile, RuntimeError, FileExistsError) as error:
             raise ValueError("Driver ZIP 无法读取或重复提供工具包") from error
-        if {item["id"] for item in assets} != {"tools", profile}:
-            raise ValueError("需要工具 ZIP 和当前游戏适配 ZIP")
-        version, provides = _version(candidate)
     assets.sort(key=lambda item: item["id"])
     return {"schema_version": "1.0", "origin": "local", "component": "driver",
             "platform": "windows-x64", "version": version,
