@@ -52,7 +52,8 @@ jobs:
           $ref = git ls-remote $remote refs/heads/catalog
           if ($LASTEXITCODE) { throw 'Catalog discovery failed' }
           if ($ref) {
-            git clone --depth 1 -b catalog --single-branch $remote $dest
+            # Linux 发布前会逐字节比对历史组合，保留原始换行符。
+            git -c core.autocrlf=false clone --depth 1 -b catalog --single-branch $remote $dest
             if ($LASTEXITCODE) { throw 'Cannot read catalog' }
           } else {
             git init -b catalog $dest
