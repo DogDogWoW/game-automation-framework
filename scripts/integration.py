@@ -13,7 +13,8 @@ from zipfile import ZipFile
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS.parent / "src/game_automation_framework/distribution"))
-from manifest import (BATCH, OWNER, REPOS, SEMVER, clean, digest, fingerprint, read_json)
+from manifest import (BATCH, DNF_CONTRACTS, MIN_CONTENT, OWNER, REPOS, SEMVER, clean, digest, fingerprint,
+                      outdated_content, read_json)
 from attestation import verify
 
 PROFILES = ("mock", "signal-garden", "s9a5")
@@ -53,7 +54,7 @@ class NoReleaseYet(Exception):
 def newest(kind, folder, local):
     name = f"{kind}-manifest.json"
     if local:
-        source = read_json(local[kind] / name)
+        source = read_json(local[kind])
     else:
         repo = f"{OWNER}/{REPOS[kind]}"
         response = subprocess.run(["gh", "api", "--paginate", "--slurp",
@@ -71,16 +72,20 @@ def newest(kind, folder, local):
         source = read_json(download(kind, tag, name, folder))
         if source["tag"] != tag or source.get("candidate"):
             raise ValueError("Not a formal release")
-    if kind == "framework" and source["requires"] != {
-            "agent_api": "1.2", "knowledge_api": "v1", "knowledge_schema": "1.0"}:
-        raise ValueError("Review updated Framework consumer policy before integration")
+    if kind == "framework" and "requires" not in source:
+        raise ValueError("Missing Framework consumer policy")
     return clean(source, kind)
 
 
 def compatible(group):
     provides = {k: record["provides"] for k, record in group.items()}
+    required = group["framework"].get("requires", {})
+    packages = group["content"].get("assets", [])
     return (provides["framework"]["framework_api"] == "1.0"
             and "1.2" in provides["driver"]["agent_api"] and provides["driver"]["driver_api"] == "1.1"
+            and provides["driver"].get("dnf_contracts") == required.get("dnf_contracts") == DNF_CONTRACTS
+            and MIN_CONTENT.keys() <= {a["id"] for a in packages}
+            and not outdated_content(packages)
             and set(PROFILES) <= set(group["driver"]["adapters"])
             and provides["knowledge"]["knowledge_api"] == "v1"
             and provides["knowledge"]["knowledge_schema"] == provides["content"]["knowledge_schema"] == "1.0")
@@ -104,7 +109,7 @@ def materialize(group, cache, dest, local):
         for asset in record["assets"]:
             if asset["id"] in {"knowledge", "sdist"}:
                 continue
-            path = (local[kind] / asset["name"] if local else
+            path = (local[kind].parent / asset["name"] if local else
                     download(kind, asset.get("tag", record["tag"]), asset["name"], cache / kind))
             if path.stat().st_size != asset["size"] or digest(path) != asset["sha256"]:
                 raise ValueError("Asset integrity check failed")
@@ -119,8 +124,9 @@ def exercise(root, group, wheelhouse, before=None):
     dist = root / "assets"
     wheels = ["--no-index", "--find-links", wheelhouse] if wheelhouse else []
     options = ["--offline", "--wheelhouse", wheelhouse] if wheelhouse else []
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GAME_AUTOMATION_", "PYTHONPATH", "GH_",
-                                                                   "GITHUB_", "ACTIONS_"))}
+    env = {k: v for k, v in os.environ.items() if not k.startswith((
+        "GAME_AUTOMATION_", "GAME_DRIVER_", "AUTOMATION_KNOWLEDGE_", "PYTHON", "GH_", "GITHUB_", "ACTIONS_",
+    ))}
     env.update(GAME_AUTOMATION_HOME=str(root / "home"), PYTHONNOUSERSITE="1", PYTHONUTF8="1")
     run(sys.executable, "-I", "-m", "venv", root / "venv", env=env)
     py = root / "venv/Scripts/python.exe"
@@ -136,9 +142,14 @@ def exercise(root, group, wheelhouse, before=None):
 
         def cli(*args, fail=False):
             result = subprocess.run([cmd, *args, "--json"], cwd=cwd, env=env, capture_output=True, timeout=300)
+            try:
+                response = json.loads(result.stdout)
+            except ValueError as error:
+                raise ValueError(f"Invalid CLI response for {args[0]}: {result.stderr[-500:]!r}") from error
             if bool(result.returncode) != fail:
-                raise ValueError(f"Unexpected exit {args[0]} {result.stdout[-500:]!r}")
-            return json.loads(result.stdout)
+                reason = response.get("error", {}).get("reason") or f"exit code {result.returncode}"
+                raise ValueError(f"Unexpected exit for {profile} {args[0]}: {reason}")
+            return response
 
         def check(knowledge):
             cli("start")
@@ -151,7 +162,8 @@ def exercise(root, group, wheelhouse, before=None):
 
         cli("init", *init)
         cli("sync", "--manifest", dist / "driver-manifest.json", "--offline")
-        cli("doctor")
+        if cli("doctor")["data"]["status"] not in {"compatible", "verified"}:
+            raise ValueError(f"Driver did not pass diagnostics for {profile}")
         if profile == "s9a5":
             continue
         check(False)
@@ -181,6 +193,19 @@ def exercise(root, group, wheelhouse, before=None):
         if (clone / "automation.lock").read_bytes() != pinned:
             raise ValueError("Failed update changed the lock")
         cli("doctor")
+        if profile == "mock":
+            driver = read_json(lock)["components"]["driver"]
+            installed = root / "home/components/driver" / driver["version"] / fingerprint(driver)
+            external = root / "external-driver"
+            shutil.copytree(installed / "tools", external)
+            shutil.copyfile(installed / "mock/driver-mock.exe", external / "driver-mock.exe")
+            cwd = root / "mock-external"
+            cwd.mkdir()
+            cli("init")
+            cli("sync", "--offline", "--driver-dir", external)
+            cli("sync", "--locked", "--offline")
+            cli("doctor")
+            cwd = clone
         if before and profile == "mock":
             old, prior = before
             for kind, update in (("driver", ["update", "driver"]), ("knowledge", ["update", "knowledge"]),
@@ -227,6 +252,9 @@ def report_for(group, plugin, catalog):
     verify(report, plugin, os.environ["READ_ONLY_PUBLIC_KEY"],
            asset_sha256=asset(group, "driver", "s9a5")["sha256"],
            host_sha256=os.environ["READ_ONLY_HOST_SHA256"])
+    for kind in ("framework", "driver"):
+        if report["payload"][kind + "_version"] != group[kind]["version"]:
+            raise ValueError(f"S9A5 report belongs to another {kind} release")
     return report
 
 def record(catalog, group, plugin, proof, run_id):
@@ -275,8 +303,8 @@ def main():
     parser.add_argument("--retry", action="store_true")
     args = parser.parse_args()
     catalog = args.catalog.resolve()
-    local = {read_json(path)["component"]: path.resolve().parent for path in args.local or ()}
-    if local and (set(local) != set(REPOS) or os.environ.get("GITHUB_ACTIONS")):
+    local = {read_json(path)["component"]: path.resolve() for path in args.local or ()}
+    if args.local and (len(args.local) != len(REPOS) or set(local) != set(REPOS) or os.environ.get("GITHUB_ACTIONS")):
         parser.error("Local mode requires four candidate manifests and cannot publish recommendations")
     stable = catalog / "profiles/mock.json"
     base = read_json(stable)["components"] if stable.exists() else {}
@@ -288,10 +316,14 @@ def main():
         except NoReleaseYet as error:
             print(error)
             return
-        queue = list(candidates(base, latest))
+        queue = [latest] if local else list(candidates(base, latest))
         if not queue and (args.retry or os.environ.get("READ_ONLY_REPORT")):
             queue = [latest]
+        if not queue:
+            print("No new releases to exercise")
+            return
         results = []
+        rehearsed = 0
         for group in queue:
             key = fingerprint(group)
             root = Path(temp) / key[:12]
@@ -300,7 +332,7 @@ def main():
                 print(f"Incompatible public contracts for {key}")
                 continue
             try:
-                if entry.exists() and not args.retry:
+                if entry.exists() and not args.retry and not local:
                     if not os.environ.get("READ_ONLY_REPORT"):
                         continue
                     plugin = read_json(entry)["plugin"]
@@ -309,7 +341,7 @@ def main():
                     with ZipFile(root / "assets" / asset(group, "driver", "s9a5")["name"]) as archive:
                         plugin = sha256(archive.read("driver_s9a5.dll")).hexdigest()
                     previous = None
-                    if base and base["framework"] == group["framework"] and not local and base != group:
+                    if base and base["framework"] == group["framework"] and not local and base != group and compatible(base):
                         materialize(base, cache, root / "previous", local)
                         previous = (base, root / "previous")
                     try:
@@ -318,6 +350,7 @@ def main():
                         close_test_helpers(root)
                 if local:
                     print("Candidate rehearsal passed, catalog unchanged", key)
+                    rehearsed += 1
                     continue
                 results.append((group, plugin))
             except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
@@ -325,6 +358,14 @@ def main():
                 failures += 1
         if failures:
             raise SystemExit(1)
+        if local and rehearsed:
+            return
+        if not results:
+            if local or not compatible(latest):
+                print("No compatible candidate completed rehearsal. Waiting for matching releases.", file=sys.stderr)
+                raise SystemExit(1)
+            print("All compatible combinations were already recorded")
+            return
         for group, plugin in results:
             try:
                 proof = report_for(group, plugin, catalog)

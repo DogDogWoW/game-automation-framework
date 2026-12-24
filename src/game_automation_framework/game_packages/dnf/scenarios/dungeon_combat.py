@@ -689,7 +689,7 @@ class DynamicRun(dungeon.DungeonRun):
                 break
             observation = await self.ground_observation()
             if observation is None:
-                # A legacy moving flag can outlive the native stop sample. A
+                # A sampled moving flag can outlive the native stop sample. A
                 # separate fresh stance is only needed for another candidate.
                 await asyncio.sleep(.4)
                 observation = await self.ground_observation()

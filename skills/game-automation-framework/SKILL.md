@@ -15,7 +15,7 @@ description: 使用 game-automation 或 MCP 在指定测试实例上组织游戏
 
 用 `game-automation list_targets` 发现目标，用 `game-automation get_capabilities --schema` 读取请求格式。连接已有 Runtime 时，将 `--endpoint-file <描述文件>` 放在业务子命令前。将选定实例返回的完整 `target` 放入 UTF-8 JSON 请求，按 Schema 补齐参数，再执行 `game-automation get_capabilities --request <请求文件>`。需要追踪所选 Skill 时，在子命令前传入 `--skill-dir` 和本目录的路径。需要 MCP 配置可用 `game-automation mcp config --json`。
 
-验证公开基础原语、高层动作或已公布的版本扩展时，可直接使用 `game-driverctl`。先用 `sessions` 发现，以 `--pid` 或 `--instance` 显式选定管道，用 `ping` 和 `info` 核对实例、构建和能力。保留原生 `actionId`，用 `action.status` 查回原回执，并用独立查询确认效果。管道所属进程变化后重新发现。
+验证公开基础原语、高层动作或已公布的版本扩展时，可直接使用 `game-driverctl`。先用 `sessions` 发现，以 `--pid` 或 `--instance` 显式选定管道，用 `ping` 和 `info` 核对实例、构建和能力。DNF 模块用 `biz capabilities` 查看当前绑定，按实际修订、参数和范围选用。保留原生 `actionId`，用 `action.status` 查回原回执，并用独立查询确认效果。管道所属进程变化后重新发现。
 
 需要组合行为、固定回归、目标规划或运行证据时，使用宿主已配置的 `game_automation_*` MCP 工具或 CLI。两种入口访问同一常驻 Runtime。出现接入或审批问题时，查阅 [宿主接入与审批](references/工具与命令行.md#宿主接入与审批)。
 

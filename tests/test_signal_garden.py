@@ -1,6 +1,7 @@
 import asyncio
 import subprocess
 import sys
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,10 +9,24 @@ from unittest.mock import AsyncMock
 import pytest
 
 from game_automation_framework.adapters.loopback_tcp import create_backend
+from game_automation_framework.adapters.driver import component_scope
+from game_automation_framework.config import read_settings
 from game_automation_framework.contracts import ApiFault
 from game_automation_framework.game_packages.signal_garden import (
     COMPLETE_FIELD, LAMPS_FIELD, OBSERVATION_FIELDS, SET_LAMP_ENTRY, check_goal, set_lamp,
 )
+
+
+def test_standalone_template_matches_signal_garden_release():
+    settings = read_settings(Path(__file__).resolve().parents[1] / "config/signal-garden.example.toml")
+    target, = settings.targets
+    version = "2.0.0"
+    info = {"driver": "signal_garden", "build": version,
+            "identity": {"gameId": "signal_garden", "gameVersion": version, "driverId": "signal_garden",
+                         "driverVersion": version, "backendId": "loopback-tcp", "backendVersion": version}}
+    assert target["expected_driver"] == info["driver"] and target["expected_build"] == version
+    scope = component_scope(target, {"apiVersion": {"major": 1, "minor": 2}}, info)
+    assert scope["game_version"] == scope["driver_version"] == scope["backend_version"] == version
 
 
 def test_signal_garden_assembly_does_not_load_xui():

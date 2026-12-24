@@ -113,12 +113,10 @@ class PlanningObservation(Protocol):
 class DriverRead:
     """One allowlisted read and its optional normalization into a logical result."""
 
-    method: str
-    native_name: str | None = None
+    contract: dict
     params: dict = field(default_factory=dict)
     normalize: Callable[[dict | list], dict | list] | None = None
-    # Mixed read/write extensions must restrict the arguments of their read form.
-    allowed_args: frozenset[str] | None = None
+    allowed_args: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -128,7 +126,6 @@ class ClientVersion:
     properties: dict = field(default_factory=dict)
     ui_sampling: str = "unknown"
     ui_sampled_during_read: Callable[[str, str, str], bool] | None = None
-    legacy_move_transport: Callable[[dict], str | None] | None = None
     field_aliases: dict[str, str] = field(default_factory=dict)
     state_fields: frozenset[str] = frozenset()
     context_paths: tuple[str, ...] = ()
@@ -137,7 +134,12 @@ class ClientVersion:
     xui_capture_domains: dict[str, str] = field(default_factory=dict)
     xui_private_fields: dict[str, dict] = field(default_factory=dict)
     xui_definition_source: Callable[[dict], Callable[[str], dict]] | None = None
-    extension_actions: dict[str, str] = field(default_factory=dict)
+    contract_modules: tuple[str, ...] = ()
+    contract_actions: dict[str, dict] = field(default_factory=dict)
+    prepare_action: Callable | None = None
+    check_query: Callable | None = None
+    event_kinds: tuple[str, ...] | None = None
+    bind_event: Callable[[str, dict | None], dict | None] | None = None
 
 
 class VersionFactory(Protocol):
@@ -158,7 +160,6 @@ class ClientPort(Protocol):
     async def subscribe(self, target: dict, *, kinds, cursor=None, data=None, deadline=None) -> str: ...
     async def finish_subscription(self, target: dict, subscription_id: str, *,
                                   deadline: float) -> tuple[list[dict], dict | None]: ...
-    async def unsubscribe(self, target: dict, subscription_id: str, *, deadline=None) -> None: ...
     async def native_query(self, target: dict, method: str, params: dict, *,
                            deadline: float, operation_id: str) -> dict: ...
 

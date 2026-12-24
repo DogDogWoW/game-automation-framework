@@ -6,6 +6,16 @@ import pytest
 from game_automation_framework import dev, dev_feedback as feedback
 
 
+def test_development_version_never_defaults_to_a_specific_driver():
+    adapter = object()
+    registry = {"fixture": adapter}
+    assert feedback.resolve({}, registry=registry) is adapter
+    registry["S9A5"] = object()
+    with pytest.raises(ValueError, match="game-version"):
+        feedback.resolve({"ctl": "example"}, registry=registry)
+    assert feedback.resolve({}, "fixture", registry=registry) is adapter
+
+
 def test_gap_dedup_excludes_user_input_and_does_not_close_on_partial(tmp_path):
     item = {"goal": "s9a5.progress_mainline", "run_id": "a" * 32, "status": "unknown",
             "parameters": {"character": "private"}, "capability_gaps": [{"reason": "EVIDENCE_GAP", "stage": "claim"}],

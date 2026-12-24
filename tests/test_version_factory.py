@@ -9,12 +9,15 @@ from game_automation_framework.contracts import ApiFault
 from game_automation_framework.runtime.registry import Registration, Registry
 
 
+EXTENSIONS = [{"name": name, "version": {"major": 1, "minor": 0}} for name in ("dnf.contracts", "dnf.query")]
+
+
 @pytest.fixture
 def handshake_fixtures():
     return {
-        "complete": {"driver": "mock", "build": "fixture-v1", "capabilities": ["ui.find", "act.set_panel_open"]},
-        "partial": {"driver": "mock", "build": "fixture-v1", "capabilities": ["ui.find"]},
-        "mismatch": {"driver": "mock", "build": "fixture-v2", "capabilities": ["ui.find"]},
+        "complete": {"driver": "mock", "build": "fixture-v1", "extensions": EXTENSIONS, "capabilities": ["ui.find", "act.set_panel_open"]},
+        "partial": {"driver": "mock", "build": "fixture-v1", "extensions": EXTENSIONS, "capabilities": ["ui.find"]},
+        "mismatch": {"driver": "mock", "build": "fixture-v2", "extensions": EXTENSIONS, "capabilities": ["ui.find"]},
     }
 
 
@@ -23,10 +26,13 @@ def test_factory_builds_separate_session_bindings(handshake_fixtures):
     left, right = (create_version(config, handshake_fixtures[fixture]) for fixture in ("complete", "partial"))
     assert left is not right and left.reads is not right.reads
     assert set(asdict(left)["xui_scopes"]) == {"inventory"}
-    read = left.reads["inventory_state"]
-    assert read.normalize([{"id": "same-local-id"}]) == {"open": True, "windowRef": "same-local-id"}
-    assert read.normalize([]) == {"open": False, "windowRef": None}
-    assert read.normalize({}) == {"open": None, "windowRef": None}
+    # UI discovery by itself cannot prove ownership or the state of a closed panel.
+    assert "ui" in left.contract_modules
+    for fixture in ("complete", "partial"):
+        version = create_version(config, {**handshake_fixtures[fixture],
+                                          "contracts": {"schemaVersion": 1, "contracts": []}})
+        assert "inventory_state" not in version.reads
+        assert "set_panel_open" not in version.contract_actions
 
 
 def test_factory_rejects_mismatched_or_unknown_pair(handshake_fixtures):
@@ -42,22 +48,15 @@ def test_factory_rejects_mismatched_or_unknown_pair(handshake_fixtures):
 def test_s9a5_factory_accepts_the_lifecycle_driver_without_gameplay_bindings():
     config = {"expected_driver": "s9a5"}
     info = {"driver": "s9a5", "build": CLIENT_BUILD,
-            "capabilities": ["act.close", "state.client_window.ready"]}
+            "extensions": EXTENSIONS, "capabilities": ["act.close", "state.client_window.ready"]}
     version = create_version(config, info)
     assert version.reads == {}
     assert version.xui_scopes == {}
     ready = "/details/client_window/ready"
     assert ready in version.state_fields and ready in version.sampled_fields
     assert ready not in create_version(config, {**info, "capabilities": []}).state_fields
-    roster = create_version(config, {**info, "extensions": [{"name": "s9a5.character_roster"}]})
-    assert roster.reads["character_roster"].native_name == "s9a5.character_roster"
-    assert "/scene" not in roster.sampled_fields
-    bindings = create_version(config, {**info, "extensions": [{"name": "s9a5.action_binding"}]})
-    assert bindings.reads["action_binding"].native_name == "s9a5.action_binding"
-    assert "/details/character_roster_ready" not in bindings.state_fields
-    assert "skill_bar" not in bindings.reads
-    skill_bar = create_version(config, {**info, "extensions": [{"name": "s9a5.skill_bar"}]})
-    assert skill_bar.reads["skill_bar"].native_name == "s9a5.skill_bar"
+    assert "/scene" not in version.sampled_fields
+    assert "/details/character_roster_ready" not in version.state_fields
     native = create_version(config, {**info, "capabilities": [
         "state.native_scene", "state.dungeon_entry", "state.cinematic", "state.logged_popups",
         "state.position", "state.map_index", "state.last_skill", "state.combat_action_state",
@@ -78,15 +77,21 @@ def test_s9a5_factory_accepts_the_lifecycle_driver_without_gameplay_bindings():
         create_version(config, {**info, "build": "fixture-incompatible"})
 
 
-def test_s9a5_warehouse_read_requires_the_matching_driver_extension():
+def test_s9a5_factory_ignores_retired_read_extensions():
     config = {"expected_driver": "s9a5"}
+    names = ("character_roster", "action_binding", "skill_bar", "warehouse")
+    info = {"driver": "s9a5", "build": CLIENT_BUILD, "capabilities": ["panel.read", "panels.read"],
+            "extensions": EXTENSIONS + [{"name": f"s9a5.{name}"} for name in names]}
+    assert not create_version(config, info).reads
+
+
+@pytest.mark.parametrize("missing", ["dnf.contracts", "dnf.query"])
+def test_dnf_factory_requires_both_current_extensions(missing):
     info = {"driver": "s9a5", "build": CLIENT_BUILD,
-            "capabilities": ["panel.read", "panels.read"]}
-    unrelated = create_version(config, {**info, "extensions": [{"name": "fixture_other.warehouse"}]})
-    assert "warehouse" not in unrelated.reads
-    version = create_version(config, {**info, "extensions": [{"name": "s9a5.warehouse"}]})
-    warehouse = version.reads["warehouse"]
-    assert (warehouse.method, warehouse.native_name, warehouse.params) == ("extension", "s9a5.warehouse", {})
+            "extensions": [row for row in EXTENSIONS if row["name"] != missing]}
+    with pytest.raises(ApiFault) as error:
+        create_version({"expected_driver": "s9a5"}, info)
+    assert error.value.details["missing_extensions"] == [missing]
 
 
 @pytest.mark.parametrize(("extra", "dependencies", "message"), [

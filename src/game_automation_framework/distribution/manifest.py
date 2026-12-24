@@ -12,6 +12,37 @@ CATALOG = f"https://raw.githubusercontent.com/{OWNER}/{REPOS['framework']}/catal
 SEMVER = r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
 DIGEST = r"[0-9a-f]{64}"
 BATCH = r"knowledge-\d{4}\.\d{2}\.\d{2}\.\d+"
+DNF_CONTRACTS = "1.0"
+DNF_PROFILES = {"mock", "s9a5"}
+# First content releases documenting the module contracts instead of legacy calls.
+MIN_CONTENT = {"driver.core": (1, 4, 0), "framework.core": (0, 2, 0),
+               "game.dnf": (1, 2, 3), "game.signal_garden": (1, 0, 2)}
+CONTRACT_INDEX = "contracts-manifest.json"
+MOCK_CONTRACT = "mock-contracts/fixture.json"
+FRAMEWORK_REQUIRES = {"agent_api": "1.2", "knowledge_api": "v1", "knowledge_schema": "1.0"}
+
+
+def outdated_content(assets):
+    for asset in assets:
+        minimum = MIN_CONTENT.get(asset["id"])
+        if minimum and tuple(map(int, asset["version"].split("."))) < minimum:
+            return asset["id"]
+    return None
+
+
+def dnf_generation(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})", value):
+        raise ValueError("DNF 契约代次应为主次版本字符串")
+    return value
+
+
+def contract_paths(files):
+    if (not isinstance(files, dict) or MOCK_CONTRACT not in files or len(files) < 2
+            or not all((name == MOCK_CONTRACT or re.fullmatch(r"contracts/[a-z][a-z0-9_]*\.json", name)
+                        and not Path(name).is_reserved())
+                       and isinstance(value, str) and re.fullmatch(DIGEST, value)
+                       for name, value in files.items())):
+        raise ValueError("Driver 契约文件清单缺失或无效")
 
 
 def digest(path):
@@ -63,19 +94,38 @@ def clean(source, component):
         result["origin"] = origin_type
         if origin_type == "external":
             files = source["files"]
-            if source["assets"] or len(files) != 2 or not all(
-                re.fullmatch(r"[a-z0-9_-]+\.(exe|dll)", k) and re.fullmatch(DIGEST, v) for k, v in files.items()
-            ):
+            native = {k: v for k, v in files.items() if re.fullmatch(r"[a-z0-9_-]+\.(exe|dll)", k)}
+            resources = {k: v for k, v in files.items() if k not in native}
+            if (source["assets"] or len(native) != 2
+                    or not all(isinstance(v, str) and re.fullmatch(DIGEST, v) for v in native.values())):
                 raise ValueError("外部程序摘要不完整")
+            if resources:
+                if "dnf_contracts" not in source["provides"] or CONTRACT_INDEX not in resources:
+                    raise ValueError("外部 Driver 契约文件清单缺失")
+                index = resources.pop(CONTRACT_INDEX)
+                if not isinstance(index, str) or not re.fullmatch(DIGEST, index):
+                    raise ValueError("外部 Driver 契约文件清单摘要无效")
+                contract_paths(resources)
+            elif "dnf_contracts" in source["provides"] and DNF_PROFILES.intersection(source["adapters"]):
+                raise ValueError("外部 Driver 缺少当前适配需要的契约文件摘要")
             result["files"] = files
     provided = source["provides"]
     keys = {"driver": ("agent_api", "driver_api"), "knowledge": ("knowledge_api", "knowledge_schema"),
             "framework": ("framework_api",), "content": ("knowledge_schema",)}[component]
     result["provides"] = {key: provided[key] for key in keys}
     if component == "driver":
+        if "dnf_contracts" in provided:
+            result["provides"]["dnf_contracts"] = dnf_generation(provided["dnf_contracts"])
         result["adapters"] = source["adapters"]
         if not isinstance(provided["agent_api"], list) or not isinstance(source["adapters"], list):
             raise ValueError("适配器和协议应为列表")
+    if component == "framework" and "requires" in source:
+        required = source["requires"]
+        if not isinstance(required, dict) or {k: v for k, v in required.items() if k != "dnf_contracts"} != FRAMEWORK_REQUIRES:
+            raise ValueError("Framework 发行清单的依赖契约无效")
+        result["requires"] = dict(required)
+        if "dnf_contracts" in required:
+            dnf_generation(required["dnf_contracts"])
     for field in [*result["provides"].values(), result.get("adapters", [])]:
         if not all(re.fullmatch(r"[\w.-]{1,48}", v, re.ASCII) for v in (field if isinstance(field, list) else [field])):
             raise ValueError("非法协议或适配标识")

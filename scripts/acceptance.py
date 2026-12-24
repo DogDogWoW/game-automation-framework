@@ -57,29 +57,42 @@ async def verify_mock(client, target, data):
     prefix = [driver_file(data, "tools"), "--pid", str(pid)]
 
     def native(operation, payload=None):
-        command = [*prefix, operation]
-        if payload is not None:
-            command.append(json.dumps(payload, ensure_ascii=True))
-        return run_json(command)
+        return run_json([*prefix, operation, *([json.dumps(payload, ensure_ascii=True)] if payload is not None else [])])
+
+    def biz(operation, contract, params, *flags):
+        return run_json([*prefix, "biz", operation, contract, json.dumps(params, ensure_ascii=True),
+                         "--contract-version", "1.0", *flags])
 
     info = native("info")
     require(info["driver"] == "mock" and info["build"] == "fixture-v1", "Expected the project's Mock process")
     require(native("ping")["instanceId"] == target["client_instance_id"], "Mock instance identity differs")
     name = "Release Test"
-    selection = native("act", {"action": {"kind": "select_character", "name": name}})
-    receipt = native("action.status", {"actionId": selection["actionId"]})
+    contract_dir = prefix[0].parent / "mock-contracts"
+    selection = biz("act", "fixture.select_character", {"name": name}, "--contracts", contract_dir)
+    require(selection["phase"] == "observed", "Mock fixture character selection was not observed")
+    receipt = selection["receipt"]
     state = native("state.read", {"paths": ["/scene", "/character"]})["values"]
     require(receipt["status"] == "observed" and state["/scene"] == "town" and state["/character"] == name,
             "Mock character selection has no independent readback")
     panel = {"role": "window", "name": "背包", "visible": True}
-    require(not native("ui.find", panel), "Expected Mock inventory to start closed")
+
+    def read_panel(opened):
+        require(len(native("ui.find", panel)) == int(opened), "Mock inventory UI readback differs")
+        result = biz("query", "ui.panel_state", {"panel": "inventory"})
+        require(result["scope"]["character"] == name and result["scope"]["scene"] == "town"
+                and result["value"]["open"] is opened, "Mock inventory contract readback differs")
+
+    read_panel(False)
     for opened in (True, False):
         run = await run_task(client, target, "behavior", "ui.set_panel_open", {"panel": "inventory", "open": opened})
         action = run["action_result"]
         require(action["status"] == "succeeded", "Mock inventory action did not succeed")
         require(any(effect["kind"] == "ui_panel" and effect["open"] is opened for effect in action["effects"]),
                 "Mock inventory action receipt does not match the request")
-        require(len(native("ui.find", panel)) == int(opened), "Mock inventory readback differs")
+        require(any(type(effect.get("event_seq")) is int and effect["event_seq"] > 0
+                    for effect in action["effects"] if effect["kind"] == "ui_panel"),
+                "Mock inventory action did not report its panel event")
+        read_panel(opened)
 
 
 async def verify_garden(client, target):
@@ -103,7 +116,7 @@ async def verify_garden(client, target):
     await read_lamps({"amber": True, "blue": True, "green": True})
 
 
-async def verify_knowledge():
+async def verify_knowledge(data, identity):
     connection = json.loads((STATE / "knowledge.json").read_text(encoding="utf-8"))
     url, token = connection["url"], connection["token"]
     endpoint = urlsplit(url)
@@ -119,12 +132,20 @@ async def verify_knowledge():
     try:
         response = await provider.client.get("/api/v1/packages", headers={"Authorization": f"Bearer {token}"})
         response.raise_for_status()
-        expected = {"driver.core", "framework.core", "game.dnf", "game.signal_garden"}
-        installed = {item["id"] for item in package_inventory(response.json())["items"] if item["active"]}
-        require(expected <= installed, "Knowledge did not activate the expected packages")
+        expected = {(item["id"], item["version"]) for item in data["components"]["content"]["assets"]}
+        installed = {(item["id"], item["version"]) for item in package_inventory(response.json())["items"]
+                     if item["active"]}
+        require(expected and expected <= installed, "Knowledge did not activate the locked packages")
 
-        scope = {"game_id": "dnf", "game_version": "S9A5", "driver_id": "s9a5", "protocol_version": "1.2.0"}
-        required = ("driver.protocol.agent_api", "framework.runtime.lifecycle", "dnf.s9a5.inventory")
+        required = ("driver.protocol.agent_api", "framework.runtime.lifecycle")
+        if data["profile"] == "signal-garden":
+            scope = identity
+            required += ("signal_garden.rules.lamps",)
+        else:
+            # Mock has no real game build. Probe the published S9A5 knowledge separately.
+            scope = {"game_id": "dnf", "game_version": "S9A5", "driver_id": "s9a5",
+                     "protocol_version": identity["protocol_version"]}
+            required += ("driver.interfaces.dnf.character", "dnf.s9a5.inventory")
         deadline = monotonic() + 20
         search = await provider._request("POST", "/api/v1/knowledge/search", {
             "project_id": "local", "query": required[-1], "scope": scope,
@@ -132,7 +153,7 @@ async def verify_knowledge():
         require(required[-1] in {item["knowledge_id"] for item in search["items"]}, "Knowledge search missed its scope")
         context = await provider.start(task_id=uuid4().hex, scope=scope, deadline=deadline)
         try:
-            refs = await context.expand(query="背包", mandatory=required, deadline=deadline)
+            refs = await context.expand(query=required[-1], mandatory=required, deadline=deadline)
             require(set(required) <= {item["knowledge_id"] for item in refs}, "Required Knowledge context is incomplete")
             await context.usage(uuid4().hex, {"input_tokens": 12, "output_tokens": 3}, deadline=deadline)
             bundle = await provider._request("GET", f"{context.route}/bundle?revision={context.revision}",
@@ -164,12 +185,21 @@ async def verify(with_knowledge):
         require(len(discovered) == 1 and discovered[0]["target"]["environment_id"] == profile,
                 "Runtime did not discover exactly one project target")
         target = discovered[0]["target"]
+        capabilities = await runtime_call(client, "get_capabilities", {"target": target, "sections": ["limits"]})
+        identity = capabilities["component_identity"]
+        require(capabilities["target"] == target and identity["protocol_version"] == "1.2.0",
+                "Unexpected target or Agent API")
         if profile == "mock":
             await verify_mock(client, target, data)
         else:
+            version = data["components"]["driver"]["version"]
+            require(capabilities["build"] == version and identity["game_id"] == identity["driver_id"] == "signal_garden"
+                    and identity["backend_id"] == "loopback-tcp"
+                    and identity["game_version"] == identity["driver_version"] == identity["backend_version"] == version,
+                    "Signal Garden identity differs from the locked Driver")
             await verify_garden(client, target)
     if with_knowledge:
-        await verify_knowledge()
+        await verify_knowledge(data, identity)
     return {"profile": profile, "runtime": "passed", "knowledge": "passed" if with_knowledge else "skipped"}
 
 

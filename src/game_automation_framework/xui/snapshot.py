@@ -9,7 +9,6 @@ from time import monotonic, perf_counter
 from uuid import uuid4
 
 from ..contracts import ApiFault
-from ..contracts.xui_wire import GUARDED_ACTIONS, SNAPSHOT_CAPABILITY as CAPABILITY
 from .binding import GUARDED_CLICK_PREFIX, binding_token
 
 _MAX_NATIVE_NODES = 512

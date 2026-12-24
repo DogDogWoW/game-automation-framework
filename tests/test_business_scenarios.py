@@ -19,8 +19,8 @@ def native(status="dispatched", **detail):
     return SimpleNamespace(receipt={"status": status, "detail": detail})
 
 
-def context(name, *, states=(), replies=(), receipts=(), events=()):
-    registration = build_registry().get("behavior", {"name": name, "version": "1.0"})
+def context(name=None, *, states=(), replies=(), receipts=(), events=()):
+    registration = build_registry().get("behavior", {"name": name, "version": "1.0"}) if name else None
     return SimpleNamespace(
         registration=registration, context_ref="ctx", root_operation_id="op", refs=[],
         target_description={},
@@ -51,13 +51,13 @@ def test_already_ready_uses_fresh_four_panel_readback():
     ctx.native_action.assert_not_awaited()
 
 
-def test_equipment_behavior_requires_negotiated_destination_guard():
-    entry = build_registry().get("behavior", {"name": "equipment.equip", "version": "1.0"})
-    target = {"actions": ["equip_inventory_item"], "observations": ["state"],
-              "event_kinds": ["equipment.equipped"], "native_queries": ["panel.read"]}
-    assert not entry.available(target)
-    target["driver_capabilities"] = ["act.equip_inventory_item.expected_worn_slot"]
-    assert entry.available(target)
+def test_default_registry_exposes_only_bound_dnf_business_entries():
+    registry = build_registry()
+    assert registry.get("behavior", {"name": "dungeon.enter", "version": "1.0"})
+    for name in ("equipment.equip", "equipment.unequip_weapon", "dungeon.leave", "channel.inspect"):
+        assert registry.get("behavior", {"name": name, "version": "1.0"}) is None
+    for kind in ("behavior", "test", "goal"):
+        assert registry.get(kind, dungeon.REF) is None
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -66,7 +66,7 @@ def test_equip_requires_exact_source_destination_and_post_state(confirmed):
     empty = {"occupancy": "empty"}
     replies = [panel({"slot": "9", **item}), panel({"slot": "weapon", **empty}),
                panel({"slot": "weapon", **item}), panel({"slot": "9", **(empty if confirmed else item)})]
-    ctx = context("equipment.equip", states=[state(), state(), state()], replies=replies,
+    ctx = context(states=[state(), state(), state()], replies=replies,
                   receipts=[native(transport="direct", slot="9", wornSlot="weapon", expectedItemId=200)],
                   events=[{"eventSeq": 8}])
     request = {"character": "A", "item_id": 200, "reinforcement": 2, "refinement": 0,
@@ -84,7 +84,7 @@ def test_equip_requires_exact_source_destination_and_post_state(confirmed):
 def test_abandon_does_not_confirm_an_unrelated_popup():
     fields = {dungeon.DUNGEON: 3, dungeon.RUN: 11, dungeon.MAP: 55, dungeon.READY: True,
               "/details/dungeon_clear_map_index": None}
-    ctx = context("dungeon.leave", states=[state("dungeon", **fields)], receipts=[native()],
+    ctx = context(states=[state("dungeon", **fields)], receipts=[native()],
                   events=[{"kind": "scene.dungeon_abandon_confirmation_ready", "data": {"popupType": 123}}])
     with pytest.raises(ApiFault, match="Unexpected abandon confirmation"):
         asyncio.run(business.leave_dungeon(ctx, {"character": "A", "run_id": 11, "mode": "abandon"}))
@@ -94,7 +94,7 @@ def test_abandon_does_not_confirm_an_unrelated_popup():
 def test_settled_return_requires_stage_and_current_run():
     fields = {dungeon.DUNGEON: 3, dungeon.RUN: 11, dungeon.MAP: 55, dungeon.READY: True,
               "/details/dungeon_clear_map_index": 55}
-    ctx = context("dungeon.leave", states=[state("dungeon", **fields), state("dungeon", **fields), state()],
+    ctx = context(states=[state("dungeon", **fields), state("dungeon", **fields), state()],
                   replies=[{"runId": 11, "mapIndex": 55, "controls": {"stage": 10}}],
                   receipts=[native()], events=[{"kind": "scene.dungeon_returned", "eventSeq": 8,
                                                "data": {"clearMapIndex": 55}}])
@@ -107,7 +107,7 @@ def test_settled_return_requires_stage_and_current_run():
 def test_uncleared_return_accepts_absent_clear_map_in_real_receipt():
     fields = {dungeon.DUNGEON: 3, dungeon.RUN: 11, dungeon.MAP: 55, dungeon.READY: True,
               "/details/dungeon_clear_map_index": None}
-    ctx = context("dungeon.leave", states=[state("dungeon", **fields), state()],
+    ctx = context(states=[state("dungeon", **fields), state()],
                   receipts=[native()], events=[{"kind": "scene.dungeon_exited", "eventSeq": 8, "data": {}},
                                                {"kind": "scene.dungeon_returned", "eventSeq": 9, "data": {}}])
     assert asyncio.run(business.leave_dungeon(ctx, {"character": "A", "run_id": 11,
@@ -144,7 +144,7 @@ def test_channel_inspection_groups_player_labels_and_keeps_native_directory_sepa
     native_rows = {"tabIndex": 0, "rowsReady": True, "rows": [row], "selectedChannelId": 10,
                    "areaRecords": [{"label": "军团", "selected": True, "rows": [row]}],
                    "coveredTabs": [0, 1, 2, 3], "chooserChannels": [{**row, "tabIndex": 0}, unseen_tab]}
-    ctx = context("channel.inspect", states=[state(**{channel.CHANNEL: identity})] * 2,
+    ctx = context(states=[state(**{channel.CHANNEL: identity})] * 2,
                   replies=[view, directory, native_rows, native_rows, view])
     ctx.target_description = {"semantic_reads": [channel.NATIVE_VIEW], "xui_scopes": {"channel_selection": "test.xui"}}
     ctx.observe_xui = AsyncMock(side_effect=[

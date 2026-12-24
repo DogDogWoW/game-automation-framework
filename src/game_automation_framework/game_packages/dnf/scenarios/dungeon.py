@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from math import ceil, dist
 from time import monotonic, perf_counter
 
@@ -41,10 +42,24 @@ EVENTS = {"scene.dungeon_entered", "scene.room_ready", "skill.cast",
           "scene.dungeon_cleared", PICKUP_ACK, ACK, "scene.dungeon_returned"}
 PATH = "client_business_entry"
 START_AGE_SECONDS = 0.5
-LEGACY_STATIONARY_RETRIES = 3
+STATIONARY_RETRIES = 3
 UINT32 = {"type": "integer", "minimum": 0, "maximum": 2**32 - 1}
 BINDING = {"type": "string", "pattern": "^I[0-9]{2,3}$"}
 DURATION = {"type": "integer", "minimum": 1, "maximum": 2000}
+ACCEPT_COST = "accept_unverified_cost"
+ACCEPT_PENALTY = "accept_penalty"
+
+
+def action_authorization(ctx, parameters, action):
+    required = ctx.target_description.get("version_properties", {}).get("dungeon_authorizations", ())
+    if action not in required:
+        return {}
+    parameter, field = ((ACCEPT_PENALTY, "acceptPenalty")
+                        if action in ("abandon_dungeon", "confirm_abandon_dungeon")
+                        else (ACCEPT_COST, "acceptUnverifiedCost"))
+    if parameters.get(parameter) is not True:
+        raise ApiFault("PRECONDITION_FAILED", f"{action} requires explicit {parameter}")
+    return {field: True}
 
 
 def object_schema(properties, required):
@@ -100,7 +115,7 @@ PARAMETERS = object_schema({
     "difficulty_index": {"type": "integer", "minimum": 0, "maximum": 4},
     "rooms": array_schema(ROOM, 12, 1), "card_index": {"type": "integer", "minimum": 0, "maximum": 255},
     "wait_ms": {"type": "integer", "minimum": 100, "maximum": 120_000},
-    "pickup_binding": BINDING, "pickup_duration_ms": DURATION,
+    "pickup_binding": BINDING, "pickup_duration_ms": DURATION, ACCEPT_COST: {"type": "boolean"},
 }, ("character", "dungeon_id", "difficulty_index", "rooms", "card_index", "pickup_binding"))
 COMPLETION = {
     "contract_id": "dungeon.normal_run.settled_and_returned", "version": VERSION,
@@ -383,7 +398,7 @@ class DungeonRun:
                 return point, expires, refs
         refs = self.refs[-2:] if stable_after is not None else self.refs[-1:]
         expected = {**context, CINEMATIC: None, "position_required": "fresh" if allow_in_motion else "stationary"}
-        for attempt in range(LEGACY_STATIONARY_RETRIES + 1):
+        for attempt in range(STATIONARY_RETRIES + 1):
             freshness = POSE_FIELDS[:1] if allow_in_motion or stable_after is not None else POSE_FIELDS
             observation, ref = await self.ctx.observe(
                 (*context, CINEMATIC, *POSE_FIELDS), max_age_ms=0, freshness_fields=freshness,
@@ -402,8 +417,8 @@ class DungeonRun:
                      and (allow_in_motion or corroborated or (stable_after is None and values.get(POSE_FIELDS[1]) is False)))
             if valid or not same_room:
                 break
-            if attempt < LEGACY_STATIONARY_RETRIES:
-                # The legacy stationary field uses a 400 ms local pose window.
+            if attempt < STATIONARY_RETRIES:
+                # The stationary field uses a 400 ms local pose window.
                 # Missing position can be retried on the next fresh owner-thread read.
                 stable_after = None
                 if point is not None and not allow_in_motion:
@@ -478,6 +493,7 @@ class DungeonRun:
         character = self.p["character"]
         dungeon = self.p["dungeon_id"]
         difficulty = self.p["difficulty_index"]
+        authorization = action_authorization(self.ctx, self.p, "enter_selected_dungeon")
         events, actions = set(self.required_events), set(self.required_actions)
         cinematics = self.cinematics()
         if cinematics:
@@ -488,9 +504,11 @@ class DungeonRun:
         if any("bindings" in item for room in self.p["rooms"] for item in room.get("combat_inputs", ())):
             actions.add("press_binding_chord")
         missing_events = sorted(events - set(self.ctx.target_description.get("event_kinds", ())))
-        missing_actions = sorted(actions - set(self.ctx.target_description["actions"]))
-        extensions = set(self.ctx.target_description.get("semantic_reads", ()))
-        missing_extensions = sorted({DUNGEON_CATALOGUE, RESULT_CONTROLS} - extensions)
+        registration = replace(BEHAVIOR_REGISTRATION, required_actions=tuple(actions))
+        missing_actions = [gap["name"] for gap in registration.missing(self.ctx.target_description)
+                           if gap["kind"] == "action"]
+        available_reads = set(self.ctx.target_description.get("semantic_reads", ()))
+        missing_reads = sorted({DUNGEON_CATALOGUE, RESULT_CONTROLS} - available_reads)
         if missing_actions:
             ref = self.ctx.save("dungeon_capabilities", {"missing_actions": missing_actions})
             self.refs.append(ref)
@@ -499,10 +517,10 @@ class DungeonRun:
             ref = self.ctx.save("dungeon_capabilities", {"missing_event_kinds": missing_events})
             self.refs.append(ref)
             self.check("capabilities", [], missing_events, [ref], passed=False)
-        if missing_extensions:
-            ref = self.ctx.save("dungeon_capabilities", {"missing_extensions": missing_extensions})
+        if missing_reads:
+            ref = self.ctx.save("dungeon_capabilities", {"missing_reads": missing_reads})
             self.refs.append(ref)
-            self.check("native_controls", [], missing_extensions, [ref], passed=False)
+            self.check("native_controls", [], missing_reads, [ref], passed=False)
         needs_chord_lead = any(key.get("lead_frames") for room in self.p["rooms"]
                               for key in room.get("combat_inputs", ()))
         if needs_chord_lead and not self.ctx.target_description.get("chord_lead_frames"):
@@ -523,7 +541,7 @@ class DungeonRun:
         self.check("selected", {"selected": selection}, catalogue, [ref],
                    passed=matches({"selected": selection}, catalogue))
         await self.read("entry_context", start)
-        await self.action("enter", "enter_selected_dungeon", **selection)
+        await self.action("enter", "enter_selected_dungeon", **selection, **authorization)
         entered = await self.event("entered", "scene.dungeon_entered", {"character": character, "dungeonId": dungeon},
                                    predicate=lambda data: type(data.get("runId")) is int and data["runId"] > 0)
         self.run_id = entered["runId"]

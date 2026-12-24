@@ -193,27 +193,35 @@ async def panel_event(ctx, kind, data, sample):
     character = sample["values"].get("/character")
     if not character:
         return None
-    event, _ = await ctx.wait_scene_event(kind, {**data, "character": character}, sample["cursor"], timeout_ms=130)
+    # Include the pipe round trip and queued event delivery within the run deadline.
+    event, _ = await ctx.wait_scene_event(kind, {**data, "character": character}, sample["cursor"], timeout_ms=750)
     return event
 
 
 async def inventory_state(ctx):
     state, _ = await ctx.native_query("semantic.read", {"name": "inventory_state", "args": {}})
     if not isinstance(state, dict):
-        return None, None
+        return None, None, None
     opened, ref = state.get("open"), state.get("windowRef")
     if type(opened) is not bool or (opened and (not isinstance(ref, str) or not ref)) or (not opened and ref is not None):
-        return None, None
-    return opened, ref
+        return None, None, None
+    return opened, ref, state.get("scope")
 
 
 async def set_panel_open(ctx, p):
-    before, before_ref = await inventory_state(ctx)
+    before, before_ref, scope = await inventory_state(ctx)
     sample = await sample_screen(ctx)
     effect = {"kind": "ui_panel", "panel": p["panel"], "requested_open": p["open"]}
     if before is None or "/modal" not in sample["values"] or sample["values"]["/modal"] is not None:
         return result(ctx, "rejected", {**effect, "reason": "ambiguous_panel_or_modal"})
-    receipt = await dispatch(ctx, PANEL, sample, {"kind": "set_panel_open", **p})
+    action = {"kind": "set_panel_open", **p}
+    if (not scope or scope["character"] != sample["values"].get("/character")
+            or scope["scene"] != sample["values"].get("/scene")):
+        raise ApiFault("STALE_CONTEXT", "Panel owner or scene changed")
+    action.update(expectedOpen=before, character=scope["character"])
+    if ctx.target_description.get("version_properties", {}).get("panel_contract") == "1.1":
+        action.update(scene=scope["scene"], sceneRef=scope.get("sceneRef"))
+    receipt = await dispatch(ctx, PANEL, sample, action)
     if receipt["status"] in ("rejected", "failed"):
         return result(ctx, receipt["status"], effect)
     event = None
@@ -221,9 +229,11 @@ async def set_panel_open(ctx, p):
         kind = "ui.panel_opened" if p["open"] else "ui.panel_closed"
         data = {"panel": p["panel"]} if p["open"] else {"panel": p["panel"], "nodeId": before_ref}
         event = await panel_event(ctx, kind, data, sample)
-    observed, ref = await inventory_state(ctx)
+    observed, ref, after_scope = await inventory_state(ctx)
+    if not after_scope or any(scope.get(k) != after_scope.get(k) for k in ("character", "scene", "sceneRef")):
+        observed, ref = None, None
     await ctx.describe()
-    if event and (not p["open"] or (observed is True and event["data"].get("nodeId") == ref)):
+    if event and observed is p["open"] and (not p["open"] or event["data"].get("nodeId") == ref):
         effect["event_seq"] = event["eventSeq"]
     return result(ctx, "succeeded" if observed is p["open"] else "unknown",
                   {**effect, "open": observed, "node_id": ref}, receipt)

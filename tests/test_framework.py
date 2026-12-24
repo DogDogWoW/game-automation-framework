@@ -114,9 +114,9 @@ def prepare_mock(pipe):
 
     try:
         rpc("session.open", {"apiVersions": [{"major": 1, "minor": 2}]})
-        rpc("act", {"actionId": f"{time.time_ns() // 1_000_000}:{uuid4()}",
-                    "action": {"kind": "select_character", "name": "Driver QA"}})
-        rpc("extension", {"name": "mock.navigation", "args": {"scene": "town"}})
+        for kind, args in (("select_character", {"name": "Driver QA"}), ("navigation", {"scene": "town"})):
+            rpc("act", {"actionId": f"{time.time_ns() // 1_000_000}:{uuid4()}",
+                        "action": {"kind": f"dnf.fixture.{kind}", "contractVersion": "1.0", "args": args}})
     finally:
         handle.Close()
 

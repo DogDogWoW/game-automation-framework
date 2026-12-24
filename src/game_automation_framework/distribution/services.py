@@ -228,9 +228,9 @@ def start(args):
         return {"running": list(active), "targets": targets()}
     data = lockfile()
     require_framework(data["framework"])
+    components, name = data["components"], data["profile"]
     from .environment import verify_binding
     verify_binding(data)
-    components, name = data["components"], data["profile"]
     if not local().get("driver_dir"):
         check_driver(components["driver"], location(components["driver"]))
     owned = {}
@@ -262,9 +262,10 @@ def start(args):
             address = wait(child, lambda: (LOCAL / "logs/driver.out").read_text().strip())
             if not re.fullmatch(r"127\.0\.0\.1:\d+", address):
                 raise ValueError("信号花园地址无效")
+            version = components["driver"]["version"]
             target = dict(environment_id=name, endpoint=address, expected_driver="signal_garden",
-                          expected_build="1.0.0", game_id="signal_garden", game_version="1.0.0",
-                          driver_version="1.0.0", backend_version="1.0.0")
+                          expected_build=version, game_id="signal_garden", game_version=version,
+                          driver_version=version, backend_version=version)
         else:
             if name == "mock":
                 child = spawn("driver", [driver_file(data, name)], driver_env)

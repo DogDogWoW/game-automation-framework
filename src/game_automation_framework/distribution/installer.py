@@ -1,18 +1,24 @@
 """Content-addressed downloads and side-by-side installations."""
 import json
 import os
+from hashlib import sha256
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from stat import S_ISLNK
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from uuid import uuid4
 import zipfile
 
 from .compatibility import FILES
-from .manifest import digest, fingerprint, read_json
+from .manifest import CONTRACT_INDEX, contract_paths, digest, fingerprint, read_json
+
+
+MAX_CONTRACT = 1024**2
+CONTRACT_DIRS = {"contracts", "mock-contracts"}
 
 
 def home():
@@ -79,8 +85,74 @@ def knowledge_cli(component):
     return location(component) / "venv" / "Scripts" / "automation-knowledge.exe"
 
 
-def native_files(assets):
-    for asset in assets:
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(pairs) != len(result):
+        raise ValueError("Driver 契约文件清单含重复字段")
+    return result
+
+
+def contract_files(names, read):
+    index = read(CONTRACT_INDEX)
+    manifest = json.loads(index, object_pairs_hook=unique_object)
+    if not isinstance(manifest, dict) or manifest.keys() != {"files"}:
+        raise ValueError("Driver 契约文件清单格式无效")
+    files = manifest["files"]
+    contract_paths(files)
+    if sorted(names) != sorted([CONTRACT_INDEX, *files]):
+        raise ValueError("Driver 契约文件与清单不一致")
+    yield CONTRACT_INDEX, index
+    for name, expected in files.items():
+        content = read(name)
+        if sha256(content).hexdigest() != expected:
+            raise ValueError(f"Driver 契约文件摘要不一致 {name}")
+        yield name, content
+
+
+def directory_contract_files(directory):
+    names = []
+    for item in directory.iterdir():
+        if item.name.casefold() == CONTRACT_INDEX:
+            names.append(item.name)
+        elif item.name.casefold() in CONTRACT_DIRS:
+            if item.is_symlink() or not item.is_dir() or not item.resolve().is_relative_to(directory):
+                raise ValueError(f"Driver 契约目录无效 {item.name}")
+            names.extend(child.relative_to(directory).as_posix() for child in item.iterdir())
+
+    def read(name):
+        path = directory / name
+        if (path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(directory)
+                or not 0 < path.stat().st_size <= MAX_CONTRACT):
+            raise ValueError(f"Driver 契约文件缺失或大小无效 {name}")
+        return path.read_bytes()
+
+    return dict(contract_files(names, read))
+
+
+def archive_contract_files(package):
+    names = []
+    seen = set()
+    for entry in package.infolist():
+        name = entry.filename.removesuffix("/")
+        parts = name.split("/")
+        if (entry.filename != entry.orig_filename or name.casefold() in seen or "\\" in name or ":" in name
+                or S_ISLNK(entry.external_attr >> 16)
+                or any(not part or part.endswith((".", " ")) or Path(part).is_reserved() for part in parts)):
+            raise ValueError(f"Driver 工具 ZIP 路径无效或重复 {entry.filename}")
+        seen.add(name.casefold())
+        if parts[0].casefold() in CONTRACT_DIRS | {CONTRACT_INDEX} and (not entry.is_dir() or len(parts) > 1):
+            names.append(name)
+
+    def read(name):
+        if name not in names or not 0 < package.getinfo(name).file_size <= MAX_CONTRACT:
+            raise ValueError(f"Driver 契约文件缺失或大小无效 {name}")
+        return package.read(name)
+
+    return dict(contract_files(names, read))
+
+
+def native_files(component):
+    for asset in component["assets"]:
         key = asset["id"]
         with zipfile.ZipFile(cached(asset)) as package:
             names = [FILES[key]] + (["adapter.json"] if key == "s9a5" else [])
@@ -88,17 +160,23 @@ def native_files(assets):
                 if package.namelist().count(name) != 1 or package.getinfo(name).file_size > 256 * 1024**2:
                     raise ValueError(f"组件缺少唯一的 {name}")
                 yield Path(key) / name, package.read(name)
+            if key == "tools" and "dnf_contracts" in component["provides"]:
+                for name, content in archive_contract_files(package).items():
+                    yield Path(key) / name, content
 
 
 def check_driver(component, folder):
     if not all(matches(cached(a), a) for a in component["assets"]):
         raise ValueError("Driver 发行缓存摘要不一致")
-    for name, data in native_files(component["assets"]):
+    for name, data in native_files(component):
         if (folder / name).read_bytes() != data:
             raise ValueError(f"已安装文件与发行包不一致 {name}")
+    if "dnf_contracts" in component["provides"]:
+        directory_contract_files(folder / "tools")
     report = run_json([folder / "tools" / FILES["tools"], "version", "--json"])
     if (report.get("version") != component["version"] or report.get("driver_api") != "1.1"
-            or "1.2" not in report.get("agent_api", [])):
+            or "1.2" not in report.get("agent_api", [])
+            or report.get("dnf_contracts") != component["provides"].get("dnf_contracts")):
         raise ValueError("工具版本或 Agent API 与清单不符")
 
 
@@ -160,7 +238,7 @@ def install(component, directories, args):
             if not root.exists():
                 with TemporaryDirectory(dir=home() / "staging") as tmp:
                     candidate = Path(tmp) / "driver"
-                    for name, data in native_files(component["assets"]):
+                    for name, data in native_files(component):
                         write(candidate / name, data)
                     check_driver(component, candidate)
                     root.parent.mkdir(parents=True, exist_ok=True)

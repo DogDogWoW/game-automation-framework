@@ -1,5 +1,6 @@
 """Management remains local and reproducible independently of business RPCs."""
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 import zipfile
@@ -20,7 +21,8 @@ def project(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(installer, "run_json", lambda argv: {
         "version": (argv[0].parents[2].name if "staging" not in argv[0].parts else
                     argv[0].read_text(encoding="ascii")),
-        "agent_api": ["1.2"], "driver_api": "1.1"})
+        "agent_api": ["1.2"], "driver_api": "1.1",
+        "dnf_contracts": "1.0" if (argv[0].parent / manifest.CONTRACT_INDEX).exists() else None})
     monkeypatch.setattr(manifest, "urlopen", lambda *_a, **_kw: pytest.fail("unexpected network access"))
     monkeypatch.setattr(installer, "urlopen", manifest.urlopen)
 
@@ -34,7 +36,7 @@ def project(tmp_path, monkeypatch, capsys):
     return invoke
 
 
-def release(version="2.5.0"):
+def release(version="2.5.0", *, generation="1.0", bad_resource=None):
     folder = Path(version)
     folder.mkdir()
     tag = "v" + version
@@ -43,13 +45,31 @@ def release(version="2.5.0"):
         archive = folder / (key + ".zip")
         with zipfile.ZipFile(archive, "w") as z:
             z.writestr(name, version)
-            z.writestr("../outside", "ignored")
+            if key == "tools" and generation:
+                files = {"contracts/ui.json": b"{}", manifest.MOCK_CONTRACT: b"{}"}
+                hashes = {path: sha256(content).hexdigest() for path, content in files.items()}
+                if bad_resource == "unlisted":
+                    files["contracts/extra.json"] = b"{}"
+                elif bad_resource == "missing":
+                    del files[manifest.MOCK_CONTRACT]
+                elif bad_resource == "digest":
+                    files["contracts/ui.json"] = b'{"changed":true}'
+                elif bad_resource == "unsafe":
+                    files["../outside.json"] = b"{}"
+                elif bad_resource == "case collision":
+                    files["Contracts/ui.json"] = b"{}"
+                z.writestr(manifest.CONTRACT_INDEX, json.dumps({"files": hashes}))
+                for path, content in files.items():
+                    z.writestr(path, content)
         assets.append({"id": key, "name": archive.name, "size": archive.stat().st_size,
                        "sha256": manifest.digest(archive), "url": manifest.release_url("driver", tag) + archive.name})
     file = folder / "driver-manifest.json"
+    provides = {"agent_api": ["1.2"], "driver_api": "1.1"}
+    if generation is not None:
+        provides["dnf_contracts"] = generation
     installer.write(file, {"component": "driver", "schema_version": "1.0", "platform": "windows-x64",
                            "version": version, "tag": tag, "commit": "a" * 40,
-                           "adapters": ["mock"], "provides": {"agent_api": ["1.2"], "driver_api": "1.1"},
+                           "adapters": ["mock"], "provides": provides,
                            "assets": assets, "private": str(folder.resolve())})
     return file
 
@@ -73,6 +93,9 @@ def test_offline_transaction_is_repeatable_and_rollback_is_exact(project):
     first = release()
     data = project("driver", "install", "--offline", "--manifest", first)
     assert data["status"] == "compatible" and data["components"] == {"driver": "2.5.0"}
+    assert data["protocols"]["dnf_contracts"] == "1.0"
+    tools = installer.location(environment.lockfile()["components"]["driver"]) / "tools"
+    assert (tools / manifest.MOCK_CONTRACT).is_file() and (tools / "contracts/ui.json").is_file()
     assert not list(installer.home().rglob("outside"))
     original = environment.LOCK.read_bytes()
     assert b"private" not in original and b"token" not in original and b"pid" not in original
@@ -117,6 +140,11 @@ def test_contract_versions_do_not_follow_package_versions(project):
     components = {"driver": driver, "knowledge": {"version": "12.4.0", "provides": {
         "knowledge_api": "v1", "knowledge_schema": "1.0"}}}
     assert assess(components, "mock")[0] == "compatible"
+    old = deepcopy(components)
+    del old["driver"]["provides"]["dnf_contracts"]
+    old["driver"]["adapters"].append("signal-garden")
+    assert assess(old, "mock")[0] == "incompatible"
+    assert assess(old, "signal-garden")[0] == "compatible"
     components["knowledge"]["provides"]["knowledge_api"] = "v2"
     assert assess(components, "mock")[0] == "incompatible"
     for key, val in [("name", "../bad"), ("url", "https://example.invalid/other"), ("sha256", "not-a-digest")]:
@@ -124,6 +152,53 @@ def test_contract_versions_do_not_follow_package_versions(project):
         malformed["assets"][0][key] = val
         with pytest.raises(ValueError):
             manifest.clean(malformed, "driver")
+    for generation in (True, None, 1, ["1.0"], "01.0", "1.0.0"):
+        malformed = deepcopy(driver)
+        malformed["provides"]["dnf_contracts"] = generation
+        with pytest.raises(ValueError, match="DNF"):
+            manifest.clean(malformed, "driver")
+
+
+@pytest.mark.parametrize("bad_resource", ["unlisted", "missing", "digest", "unsafe", "case collision"])
+def test_contract_archive_rejects_invalid_members_before_writing_lock(project, bad_resource):
+    project("init")
+    project("sync", "--offline", "--manifest", release(bad_resource=bad_resource), fail=True)
+    assert not environment.LOCK.exists()
+    assert not (installer.home() / "components").exists()
+
+
+@pytest.mark.parametrize("version", [None, "2.0.0"])
+def test_signal_garden_tracks_the_locked_driver(project, version):
+    project("init", "--game", "signal-garden", *(["--version", version] if version else []))
+    assert environment.profile() == "signal-garden"
+    config = environment.settings(environment.CONFIG)
+    assert config["components"]["driver"] == (version or "stable")
+    assert "version" not in config["project"]
+
+
+def test_missing_dnf_generation_blocks_lock_before_install(project):
+    project("init")
+    path = release(generation=None)
+    driver = manifest.clean(manifest.read_json(path), "driver")
+    components = {"driver": driver}
+    installer.write(environment.LOCK, {
+        "schema_version": "1.0", "profile": "mock", "framework": FRAMEWORK, "platform": "windows-x64",
+        "components": components, "protocols": {"framework_api": "1.0", "agent_api": "1.2", "driver_api": "1.1"},
+        "status": "compatible", "revision": None,
+    })
+    with pytest.raises(ValueError, match="DNF"):
+        environment.lockfile()
+    assert "DNF" in project("sync", "--locked", "--offline", fail=True)["reason"]
+
+
+def test_locked_sync_checks_installed_contract_files(project):
+    project("init")
+    project("sync", "--offline", "--manifest", release())
+    lock = environment.LOCK.read_bytes()
+    component = environment.lockfile()["components"]["driver"]
+    installer.write(installer.location(component) / "tools/contracts/unlisted.json", b"{}")
+    assert "契约文件与清单不一致" in project("sync", "--locked", "--offline", fail=True)["reason"]
+    assert environment.LOCK.read_bytes() == lock
 
 
 def test_project_secrets_and_external_components_are_never_in_lock(project, monkeypatch):
@@ -132,8 +207,12 @@ def test_project_secrets_and_external_components_are_never_in_lock(project, monk
     folder.mkdir()
     for name in ("game-driverctl.exe", "driver-mock.exe"):
         (folder / name).write_bytes(b"MZ" + b"\0" * 58 + (64).to_bytes(4, "little") + b"PE\0\0\x64\x86")
+    resources = {path: sha256(b"{}").hexdigest() for path in ("contracts/ui.json", manifest.MOCK_CONTRACT)}
+    for path in resources:
+        installer.write(folder / path, b"{}")
+    installer.write(folder / manifest.CONTRACT_INDEX, {"files": resources})
     monkeypatch.setattr(external, "run_json", lambda *_a, **_kw: {"version": "3.0.0", "agent_api": ["1.2"],
-                                                                  "driver_api": "1.1"})
+                                                                  "driver_api": "1.1", "dnf_contracts": "1.0"})
     project("sync", "--driver-dir", folder, "--offline")
     original = environment.LOCK.read_bytes()
     assert b"private-tools" not in original

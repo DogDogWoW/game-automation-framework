@@ -69,7 +69,7 @@ def test_route_receipts_and_persistence_are_independent():
 def test_s9a5_traverse_correlates_observed_destinations_and_server_run(monkeypatch, fault):
     ctx = SimpleNamespace(save=Mock(), deadline=monotonic() + 2,
                           describe=AsyncMock(return_value={"scene": "dungeon_select"}))
-    monkeypatch.setattr(workflows, "extension", AsyncMock(side_effect=[
+    monkeypatch.setattr(workflows, "semantic_read", AsyncMock(side_effect=[
         {"candidates": [{"dungeonId": 8}]}, {"room": {"visitId": 5}}, {"room": {"visitId": 6}}]))
     for name in ("enter", "room"):
         monkeypatch.setattr(workflows.rooms, name, AsyncMock())

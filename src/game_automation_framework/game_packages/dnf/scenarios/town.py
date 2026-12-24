@@ -205,7 +205,7 @@ def pushed_final_position(event, elapsed_ms, receipt, p):
     return xy(data.get("position"))
 
 
-async def read_legacy_terminal(ctx, before, destination, p):
+async def read_terminal_position(ctx, before, destination, p):
     refs = []
     for attempt in range(3):
         after, ref = await observe_town(ctx, max_age_ms=0, include_motion_details=True)
@@ -269,7 +269,7 @@ async def move(ctx, p, initial=None):
         final = pushed_final_position(event, elapsed_ms, receipt, p)
         final_refs = [event_ref]
     else:
-        final, final_refs = await read_legacy_terminal(ctx, before, destination, p)
+        final, final_refs = await read_terminal_position(ctx, before, destination, p)
     refs.extend(final_refs)
     if final != destination:
         outcome, status, reason = "unknown", "unknown", "Terminal state does not corroborate receipt"

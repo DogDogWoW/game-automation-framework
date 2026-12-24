@@ -13,7 +13,7 @@ from game_automation_framework.config import _planner_policy
 from game_automation_framework.contracts import ApiFault
 from game_automation_framework.game_packages.dnf.client_versions import create_version
 from game_automation_framework.game_packages.dnf.client_versions.s9a5 import CLIENT_BUILD as BUILD, quests, rooms
-from game_automation_framework.ports import ModelReply
+from game_automation_framework.ports import DriverRead, ModelReply
 from game_automation_framework.registry import build_registry
 from game_automation_framework.runtime import Runtime
 
@@ -22,11 +22,30 @@ REGISTRY = build_registry(["s9a5"])
 SCOPE = {"game_id": "dnf", "game_version": "S9A5"}
 PAIR = dict(character="Example", character_id=1, bag_slot=9, worn_slot="top", bag_item_id=100, worn_item_id=None)
 VISIT = dict(dungeon_id=3, map_index=12, visit_id=1)
-ORIGIN = dict(dungeonId=3, mapIndex=12, visitId=1, cell=[0, 0])
+ORIGIN = dict(dungeonId=3, mapIndex=12, visitId=1, runId=9, cell=[0, 0])
 
 
 def entry(name):
     return REGISTRY.entries["behavior"]["s9a5." + name, "1.0"]
+
+
+def test_s9a5_damage_preflight_checks_only_the_requested_action():
+    damage = entry("damage")
+    kill_action = "s9a5_kill_monsters"
+    damage_action = "s9a5_damage_monsters"
+    target = {"actions": [kill_action], "observations": ["state"], "semantic_reads": ["room"],
+              "version_properties": {"s9a5": True},
+              "driver_capabilities": ["state.native_scene"]}
+    assert not damage.read_only
+    assert damage.available(target)
+    assert not damage.available(dict(target, actions=[]))
+    assert not damage.available(dict(target, actions=[damage_action]), {"kill": True})
+    assert damage.available(dict(target, actions=[damage_action]), {"damage": 1})
+    assert not [gap for gap in damage.missing(target, {"kill": True}) if gap["kind"] == "action"]
+    assert [gap["name"] for gap in damage.missing(target, {"damage": 1}) if gap["kind"] == "action"] == [damage_action]
+    story = REGISTRY.entries["goal"]["s9a5.progress_mainline", "1.0"]
+    assert kill_action in story.required_actions
+    assert damage_action not in story.required_actions
 
 
 def panel(name, key, value):
@@ -44,7 +63,9 @@ def adapter(names, replies):
               "pipe": r"\\.\pipe\ga-test"}
     client = DriverAdapter([config], None, version_factory=create_version, xui_enabled=False)
     target = client.targets[0]
-    target.info = {"driver": "s9a5", "build": BUILD, "extensions": [{"name": "s9a5." + n} for n in names],
+    extensions = [{"name": name, "version": {"major": 1, "minor": 0}} for name in ("dnf.contracts", "dnf.query")]
+    target.info = {"driver": "s9a5", "build": BUILD,
+                   "extensions": extensions + [{"name": "s9a5." + n} for n in names],
                    "capabilities": ["state.native_scene", "panels.read", "panels.read.sameFrame",
                                     "act.wear_inventory_item"]}
     target.session = {**target.info, "instanceId": "fixture", "apiVersion": {"major": 1, "minor": 2},
@@ -78,53 +99,81 @@ def test_extension_rpc_only_accepts_the_correlated_response():
     asyncio.run(run())
 
 
+def test_module_action_binding_shortcut_projection_and_ground_coverage():
+    from game_automation_framework.game_packages.dnf.client_versions import s9a5
+
+    binding = dict(bindingId="I84", binding={"key": 12})
+    assert s9a5._binding(dict(value=binding, scope={"bindingId": "I84"}, complete=True)) == binding
+    with pytest.raises(ApiFault):
+        s9a5._binding(dict(value=binding, scope={"bindingId": "K10"}, complete=True))
+    bar = dict(page=1, slots=[None, 41] + [None] * 12, levels=[None] * 14)
+    observed = s9a5._skill_bar(dict(value=bar, scope={"character": "Hero"}, complete=False))
+    assert observed["page"] == 1 and len(observed["slots"]) == 14
+    assert observed["slots"][:2] == [{"slot": 0, "skill_id": None}, {"slot": 1, "skill_id": 41}]
+    with pytest.raises(ApiFault):
+        s9a5._skill_bar(dict(value=dict(bar, slots=[41]), scope={}, complete=True))
+    scope = dict(character="Hero", mapIndex=12, runId=10, visitId=2)
+    value = dict(scope, coverage="partial", items=[])
+    assert rooms.ground_sample(dict(value=value, scope=scope, complete=False)) == value
+    for target in (dict(scope, visitId=3), dict(scope, runId=11)):
+        with pytest.raises(ApiFault):
+            rooms.ground_sample(dict(value=value, scope=target, complete=False))
+    with pytest.raises(ApiFault):
+        rooms.ground_sample(dict(value=value, scope=scope, complete=True))
+
+
 def test_lifecycle_only_target_does_not_expose_gameplay_without_native_scene():
-    client, target = adapter(["room"], [])
+    client, target = adapter([], [])
+    target.version.reads["room"] = DriverRead({"binding": {"name": "dnf.query", "method": "extension"}})
     client._state = AsyncMock(return_value=({"scene": "dungeon"}, 1))
     assert entry("room").available(asyncio.run(client.describe(target.reference)))
     target.info["capabilities"].remove("state.native_scene")
     assert not entry("room").available(asyncio.run(client.describe(target.reference)))
 
 
-def test_mixed_extensions_are_read_only_and_writes_use_their_own_correlated_rpc():
+@pytest.mark.parametrize("advertised", [False, True])
+def test_dnf_state_description_preserves_negotiated_diagonal_movement(advertised):
+    client, target = adapter([], [])
+    target.info["capabilities"] += ["act.move.native"]
+    if advertised:
+        target.info["capabilities"] += ["act.dnf.input.move.diagonal"]
+    target.version.contract_actions["move"] = {"binding": {"kind": "dnf.input.move"}}
+    client._state = AsyncMock(return_value=({"scene": "town"}, 1))
+
+    assert asyncio.run(client.describe(target.reference))["diagonal_movement"] is advertised
+
+
+def test_retired_extensions_cannot_advertise_reads_or_actions():
     async def run():
-        client, target = adapter(["quest_book", "character_create", "room_operation"], [{"open": False}, {"open": True}])
+        client, target = adapter(["quest_book", "character_create", "room_operation"], [])
+        target.info["extensions"].append({"name": "xui.snapshot/1"})
+        target.info["capabilities"].extend(["xui.snapshot/1", "xui.guarded_actions/1", "act.move.native"])
+        assert not target.xui_layouts()
+        assert not target.has_xui_capability("ui.xui_snapshot")
+        assert not target.has_xui_capability("guard_inventory_generation")
+        assert not target.action_feature("move", "native")
         deadline = perf_counter() + 3
-        connection = client._connect.return_value
-        for name, args in (("quest_book", {"open": True}), ("creation_panel", {"step": "submit"}),
-                           ("room_operation", {"operationId": 5, "cancel": True})):
-            for method in ("extension", "semantic.read"):
-                key = name if method == "semantic.read" else "s9a5." + ("character_create" if name == "creation_panel" else name)
-                with pytest.raises(ApiFault):
-                    await client.native_query(target.reference, method, {"name": key, "args": args},
-                                              deadline=deadline, operation_id=None)
-        connection.call.assert_not_awaited()
-        await client.native_query(target.reference, "semantic.read", {"name": "quest_book"},
-                                  deadline=deadline, operation_id=None)
+        for name in ("quest_book", "creation_panel", "room_operation"):
+            with pytest.raises(ApiFault, match="not registered"):
+                await client.native_query(target.reference, "semantic.read", {"name": name},
+                                          deadline=deadline, operation_id=None)
         state = {"scene": "town"}
         client._state = AsyncMock(return_value=(state, 1))
-        binding = {"action": {"kind": "s9a5_quest_book", "open": True}, "target": target.reference,
+        binding = {"action": {"kind": "s9a5_quest_book"}, "target": target.reference,
                    "context_ref": target.context_for(state), "operation_id": "op", "action_id": "request-1"}
-        result = await client.submit(binding, deadline=deadline)
-        assert result["status"] == "dispatched" and result["detail"]["reply"] == {"open": True}
-        assert connection.call.await_args.kwargs["request_id"] == "request-1"
-        assert connection.call.await_args.args[:2] == ("extension", {"name": "s9a5.quest_book", "args": {"open": True}})
-        with pytest.raises(ApiFault, match="no replayable"):
-            await client.status(binding, deadline=deadline)
-        target.session["extensions"] = []
         with pytest.raises(ApiFault, match="not advertised"):
             await client.submit(binding, deadline=deadline)
-        assert connection.call.await_count == 2
+        client._connect.return_value.call.assert_not_awaited()
 
     asyncio.run(run())
 
 
-def context(name, replies, *, scene="town", dispatched=None):
+def context(name, replies, *, scene="town", dispatched=None, status="dispatched"):
     async def act(body, **kwargs):
         detail = {"keyPublished": True, "released": True, "releaseInterrupted": False}
         if body["kind"].startswith("s9a5_"):
-            detail = {"requestId": "id", "extension": body["kind"].replace("_", ".", 1), "reply": dispatched}
-        return SimpleNamespace(receipt={"actionId": "id", "status": "dispatched", "detail": detail})
+            detail = dispatched
+        return SimpleNamespace(receipt={"actionId": "id", "status": status, "detail": detail})
 
     state = {"context_ref": "c", "values": {"/scene": scene, "/modal": "unknown"},
              "_received_perf_counter": perf_counter()}
@@ -176,9 +225,132 @@ def test_secondary_weapon_change_must_preserve_the_main_weapon():
     assert ctx.native_action.await_count == 1
 
 
+def test_module_warehouse_reads_both_model_refs_and_only_account_gold():
+    models = [dict(owner=owner, ownerRef=owner + ":owner", warehouseRef=owner + ":warehouse", capacity=1,
+                   container=owner + "_vault") for owner in ("personal", "account")]
+    row = {"slot": 0, "occupancy": "occupied", "itemId": 123, "count": 2}
+    listed = {"characterId": 1, "warehouses": models}
+    personal = {**models[0], "characterId": 1, "slots": [row]}
+    account = {**models[1], "characterId": 1, "slots": [{"slot": 0, "occupancy": "empty"}], "warehouseGold": 89}
+    ctx = context("warehouse", [listed, personal, account])
+    ctx.target_description = {"semantic_reads": ["warehouse", "warehouse_slots"]}
+
+    result = asyncio.run(ctx.registration.execute(ctx, {"character_id": 1}))
+
+    assert result["effects"][0]["personal"] == {"capacity": 1, "items": [row]}
+    assert result["effects"][0]["account"] == {"capacity": 1, "items": [], "gold": 89}
+    assert [call.args for call in ctx.native_query.await_args_list] == [
+        ("semantic.read", {"name": "warehouse", "args": {}}),
+        ("semantic.read", {"name": "warehouse_slots", "args": {"ownerRef": "personal:owner",
+                                                           "warehouseRef": "personal:warehouse"}}),
+        ("semantic.read", {"name": "warehouse_slots", "args": {"ownerRef": "account:owner",
+                                                           "warehouseRef": "account:warehouse"}}),
+    ]
+    ctx.native_action.assert_not_awaited()
+    ctx.native_query.side_effect = [(listed, None), ({**personal, "warehouseRef": "moved"}, None)]
+    with pytest.raises(ApiFault, match="Warehouse changed"):
+        asyncio.run(ctx.registration.execute(ctx, {"character_id": 1}))
+
+
+def test_module_wear_rejects_part_from_another_container_before_sending():
+    ctx = context("wear_main", [])
+    ctx.target_description = {"version_properties": {"s9a5_wear_options": {
+        "partsByContainer": {"avatar": ["top"], "main": ["weapon"]}, "runeAutoReturn": False,
+    }}}
+    with pytest.raises(ApiFault, match="does not support this wearable part"):
+        asyncio.run(ctx.registration.execute(ctx, PAIR))
+    ctx.native_query.assert_not_awaited()
+    ctx.native_action.assert_not_awaited()
+
+
+def test_module_wear_binding_keeps_nullable_endpoints_and_requires_readback():
+    api = {"major": 1, "minor": 2}
+    ext = {"major": 1, "minor": 0}
+    properties = {"characterId": {"type": "integer"}, "container": {"type": "string"},
+                  "bagSlot": {"type": "integer"}, "wornSlot": {"type": "string"},
+                  "bagItemId": {"type": ["integer", "null"]}, "wornItemId": {"type": ["integer", "null"]}}
+    fields = {"implementation": "implemented", "assembly": "bound", "scenes": ["town"],
+              "agentApi": ["1.2"], "contractVersion": "1.1", "result": {"type": "object"}}
+    query = {**fields, "type": "query", "id": "inventory.wearable_slots",
+             "params": {"type": "object", "additionalProperties": False, "required": ["container"],
+                        "properties": {"container": properties["container"]}},
+             "binding": {"method": "extension", "name": "dnf.query"}}
+    action = {**fields, "type": "action", "id": "equipment.change_worn_item",
+              "params": {"type": "object", "additionalProperties": False, "required": list(properties),
+                         "properties": properties},
+              "binding": {"method": "act", "kind": "dnf.equipment.change_worn_item"},
+              "evidence": "dispatch_only", "requires": [{key: query[key] for key in ("type", "id", "contractVersion")}],
+              "options": {"partsByContainer": {"main": ["top"]}, "waitFor": ["accepted"],
+                          "limits": {"container": {"enum": ["main"]}}}}
+    info = dict(driver="s9a5", build=BUILD, apiVersion=api, eventKinds=[],
+                contracts={"schemaVersion": 1, "contracts": [query, action]},
+                capabilities=["act.dnf.equipment.change_worn_item", "act.waitFor.accepted"],
+                extensions=[{"name": name, "version": ext} for name in ("dnf.contracts", "dnf.query")],
+                actionCapabilities=[{"kind": "dnf.equipment.change_worn_item", "scenes": ["town"],
+                                     "evidence": "dispatch_only"}])
+    config = {"expected_driver": "s9a5", "expected_build": BUILD}
+    version = create_version(config, info)
+    body = {"characterId": 1, "container": "main", "bagSlot": 9, "wornSlot": "top",
+            "bagItemId": 100, "wornItemId": None}
+    assert version.reads["wearable_inventory"].contract is query
+    assert asyncio.run(version.prepare_action({"kind": "wear_inventory_item", **body}, {"scene": "town"}, None)) == {
+        "kind": "dnf.equipment.change_worn_item", "contractVersion": "1.1", "args": body,
+    }
+    with pytest.raises(ApiFault, match="does not cover"):
+        asyncio.run(version.prepare_action({"kind": "wear_inventory_item", **body, "container": "avatar"},
+                                           {"scene": "town"}, None))
+    query["assembly"] = "unbound"
+    assert "wear_inventory_item" not in create_version(config, info).contract_actions
+
+
+def test_module_dungeon_entry_rejects_unknown_cost_before_writes():
+    ctx = context("enter", [], scene="dungeon_select")
+    params = {"dungeon_id": 3, "difficulty_index": 0, "first_map": 12}
+    with pytest.raises(ApiFault, match="accepting unverified cost"):
+        asyncio.run(ctx.registration.execute(ctx, params))
+    ctx.native_query.assert_not_awaited()
+    ctx.native_action.assert_not_awaited()
+
+
+def test_module_room_job_uses_one_action_and_rejects_receipt_from_another_run(monkeypatch):
+    ctx = context("damage", [], scene="dungeon")
+    origin = {**ORIGIN, "runId": 9}
+    receipt = {"status": "observed", "detail": {"operation": "kill", "from": origin, "released": True,
+                                               "result": {"killedUids": [4]}}}
+    submit = AsyncMock(return_value=receipt)
+    monkeypatch.setattr(rooms, "submit", submit)
+    assert asyncio.run(rooms.job(ctx, {}, "damage_monsters", origin, kill=True, monsterUids=[4])) == {"killedUids": [4]}
+    submit.assert_awaited_once()
+    assert submit.await_args.args[2] == "s9a5_kill_monsters"
+    args = submit.await_args.kwargs.copy()
+    assert args.pop("timeoutMs") > 0
+    assert args == {"expectedRunId": 9, "expectedVisitId": 1, "expectedMapIndex": 12, "monsterUids": [4]}
+    receipt["detail"]["from"] = {**origin, "runId": 10}
+    with pytest.raises(ApiFault, match="action remains unconfirmed"):
+        asyncio.run(rooms.job(ctx, {}, "damage_monsters", origin, kill=True, monsterUids=[4]))
+    assert submit.await_count == 2
+    ctx.native_query.assert_not_awaited()
+
+
+def test_module_quest_decision_uses_selected_dialogue_ref_and_observes_its_effect():
+    visible = quests.quest_sample({"scope": {"coverage": "visible_controls"}, "complete": False,
+                                  "value": {"open": True, "dialogues": [{"questId": 42, "windowRef": "dialogue:1",
+                                            "canAccept": True, "canComplete": False}]}}, kind="quest_dialogue")
+    ctx = context("quest_click", [visible, {"dialogues": []}])
+    ctx.native_action.side_effect = None
+    ctx.native_action.return_value = SimpleNamespace(receipt={"actionId": "id", "status": "dispatched",
+                                                              "detail": {"questId": 42, "dispatched": True}})
+    result = asyncio.run(ctx.registration.execute(ctx, {"quest_id": 42, "button": "accept"}))
+    assert result["effects"][0]["server_confirmed"] is None
+    ctx.native_action.assert_awaited_once()
+    assert ctx.native_action.await_args.args[0] == {"kind": "s9a5_click_quest_dialogue", "questId": 42,
+                                                  "windowRef": "dialogue:1"}
+    assert ctx.native_query.await_count == 2
+
+
 def test_quest_prefers_matching_dialogue_and_never_claims_server_confirmation():
-    ctx = context("quest_click", [{"dialogues": [{"questId": 42, "accept": True}]}, {"dialogues": []}],
-                  dispatched={"questId": 42, "status": "dispatched"})
+    ctx = context("quest_click", [{"dialogues": [{"questId": 42, "accept": True, "windowRef": "dialogue:1"}]}, {"dialogues": []}],
+                  dispatched={"questId": 42, "dispatched": True})
     result = asyncio.run(quests.click(ctx, {"quest_id": 42, "button": "accept"}))
     assert result["effects"][0]["server_confirmed"] is None
     assert ctx.native_action.await_args.args[0]["kind"] == "s9a5_click_quest_dialogue"
@@ -195,14 +367,12 @@ def room(identity=ORIGIN, alive=False):
 
 @pytest.mark.parametrize("failure", [None, "visit", "job", "observed", "remaining"])
 def test_clear_requires_original_visit_job_terminal_and_readback(failure):
-    start = {"operationId": 8, "operation": "clear", "from": ORIGIN}
-    final = {**start, "status": "observed", "result": {"killedUids": [9], "aliveCount": 0}}
+    final = {"operation": "clear", "from": ORIGIN, "released": True,
+             "result": {"killedUids": [9], "aliveCount": 0}}
     if failure == "job":
-        final["operationId"] = 9
-    if failure == "observed":
-        final["status"] = "failed"
-    ctx = context("clear_room", [room(alive=True), final, room(alive=failure == "remaining")],
-                  scene="dungeon", dispatched=start)
+        final["from"] = {**ORIGIN, "runId": 10}
+    ctx = context("clear_room", [room(alive=True), room(alive=failure == "remaining")],
+                  scene="dungeon", dispatched=final, status="failed" if failure == "observed" else "observed")
     params = dict(VISIT, visit_id=2) if failure == "visit" else VISIT
     if failure:
         with pytest.raises(ApiFault):
@@ -214,9 +384,9 @@ def test_clear_requires_original_visit_job_terminal_and_readback(failure):
 
 def test_direct_move_checks_independent_destination_and_story_damage_is_nonlethal():
     dest = dict(ORIGIN, mapIndex=13, visitId=2, cell=[1, 0])
-    start = {"operationId": 7, "operation": "move", "from": ORIGIN}
-    final = {**start, "status": "observed", "result": {"to": dest, "direction": "right", "transport": "native_room_request"}}
-    ctx = context("move_room", [room(), final, room(dest)], scene="dungeon", dispatched=start)
+    final = {"operation": "move", "from": ORIGIN, "released": True,
+             "result": {"to": dest, "direction": "right", "transport": "native_room_request"}}
+    ctx = context("move_room", [room(), room(dest)], scene="dungeon", dispatched=final, status="observed")
     assert asyncio.run(rooms.move(ctx, dict(VISIT, direction="right", next_map=13)))["status"] == "succeeded"
     ctx = context("damage", [dict(room(), scriptedEnemies=room(alive=True)["enemies"])], scene="dungeon")
     assert not ctx.registration.validate_parameters(dict(VISIT, scripted=True, uid=9, kill=True))
@@ -226,14 +396,15 @@ def test_direct_move_checks_independent_destination_and_story_damage_is_nonletha
 
 
 def test_creation_preparation_stops_at_the_name_check():
-    ctx = context("create_archer", [{"characters": []}, {"pending": False, "confirmationOpen": False},
+    ctx = context("create_archer", [{"characters": []}, {"pending": False, "confirmationOpen": False,
+                                                         "windowRef": "create:1"},
                                      {"job": 16, "namePanelOpen": True}], scene="character_select",
                   dispatched={"status": "name_check_dispatched"})
     result = asyncio.run(quests.create(ctx, {"step": "prepare", "name": "Example"}))
     assert result["effects"][0]["kind"] == "name_check_dispatched"
     assert ctx.native_action.await_count == 1
     assert ctx.native_action.await_args.args[0] == {
-        "kind": "s9a5_character_create", "step": "prepare", "name": "Example", "job": 16}
+        "kind": "s9a5_character_create", "windowRef": "create:1", "name": "Example", "job": 16}
 
 
 def test_story_route_excludes_ordinary_map_and_unverified_quests():
@@ -244,9 +415,9 @@ def test_story_route_excludes_ordinary_map_and_unverified_quests():
     ctx.native_action.assert_not_awaited()
     params = dict(dungeon_id=12, map_index=57911, visit_id=6, quest_id=3169, button="complete")
     panel = {"room": dict(dungeonId=12, mapIndex=57911, visitId=6), "stage": 10}
-    ctx = context("claim_dialogue", [panel, {"dialogues": [{"questId": 3169, "complete": True}]},
+    ctx = context("claim_dialogue", [panel, {"dialogues": [{"questId": 3169, "complete": True, "windowRef": "dialogue:2"}]},
                                      {"dialogues": []}], scene="dungeon",
-                  dispatched={"status": "dispatched", "questId": 3169})
+                  dispatched={"dispatched": True, "questId": 3169})
     result = asyncio.run(quests.click(ctx, params))
     assert result["effects"][0]["server_confirmed"] is None
     assert ctx.native_action.await_count == 1

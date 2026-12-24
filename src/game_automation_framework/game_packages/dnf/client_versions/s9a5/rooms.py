@@ -1,10 +1,13 @@
 """Single-player room operations. Visit and native job identities never cross instances."""
 
+from functools import partial
 from time import monotonic
 
-from ...scenarios.business import ID, done, extension, require, submit
+from game_automation_framework.ports import DriverRead
+from ...driver_contracts import select_contract
+from ...scenarios.business import ID, done, semantic_read, require, submit
 from ...scenarios.dungeon import confirm_release
-from .common import command, press, register_behavior, sample, transitions, wait_for
+from .common import press, register_behavior, sample, transitions, wait_for
 
 VISIT = {"dungeon_id": ID, "map_index": ID, "visit_id": {"type": "integer", "minimum": 1}}
 DIRECTION = {"enum": ["up", "down", "left", "right"]}
@@ -23,8 +26,72 @@ ROUTES = {
 }
 
 
+def room_sample(reply, *, settlement=False):
+    require(isinstance(reply, dict), "Missing room observation")
+    scope, value = reply.get("scope"), reply.get("value")
+    observed = value.get("room") if isinstance(value, dict) else None
+    require(type(reply.get("complete")) is bool and isinstance(observed, dict) and scope == observed
+            and all(type(observed.get(key)) is int and observed[key] > 0
+                    for key in ("dungeonId", "runId", "mapIndex", "visitId")), "Unknown room identity")
+    if settlement:
+        require(reply["complete"] is True and type(value.get("stage")) is int, "Incomplete settlement observation")
+        return value
+    return {**value, "complete": reply["complete"]}
+
+
+def catalogue_sample(reply):
+    require(isinstance(reply, dict) and reply.get("complete") is True, "Incomplete dungeon catalogue")
+    value, scope = reply.get("value"), reply.get("scope")
+    require(isinstance(scope, dict) and scope.get("scene") == "dungeon_select" and isinstance(value, dict)
+            and type(value.get("regionId")) is int and scope.get("regionId") == value["regionId"]
+            and isinstance(value.get("candidates"), list), "Unknown dungeon catalogue scope")
+    return value
+
+
+def ground_sample(reply):
+    require(isinstance(reply, dict), "Missing ground item observation")
+    value, scope = reply.get("value"), reply.get("scope")
+    require(isinstance(value, dict) and isinstance(scope, dict)
+            and all(scope.get(key) and scope[key] == value.get(key)
+                    for key in ("character", "runId", "mapIndex", "visitId"))
+            and value.get("coverage") in ("complete", "partial")
+            and reply.get("complete") is (value["coverage"] == "complete")
+            and isinstance(value.get("items"), list), "Unknown ground item coverage or visit")
+    return value
+
+
+def room_contracts(info):
+    catalog = info.get("contracts")
+    reads = {}
+    for name, key, version, scene, args, normalize in (
+        ("room", "dungeon.room", "2.0", "dungeon", (), room_sample),
+        ("dungeon_ground_items", "loot.room_items", "1.0", "dungeon",
+         ("expectedRunId", "expectedMapIndex", "expectedVisitId"), ground_sample),
+        ("dungeon_catalogue", "dungeon.catalogue", "1.0", "dungeon_select", (), catalogue_sample),
+        ("dungeon_result", "settlement.stage", "1.0", "dungeon", ("expectedVisitId", "expectedRunId"),
+         partial(room_sample, settlement=True)),
+    ):
+        entry = select_contract(catalog, info, "query", key, version=version, scene=scene)
+        if entry is not None:
+            reads[name] = DriverRead(entry, allowed_args=frozenset(args),
+                                     normalize=normalize)
+    actions = {}
+    for name, key, version, scene in (
+        ("s9a5_clear_room", "dungeon.test_clear_room", "1.0", "dungeon"),
+        ("s9a5_damage_monsters", "dungeon.test_damage_monsters", "1.0", "dungeon"),
+        ("s9a5_kill_monsters", "dungeon.test_kill_monsters", "1.0", "dungeon"),
+        ("s9a5_move_room", "dungeon.test_move_room", "1.0", "dungeon"),
+        ("select_dungeon", "dungeon.select_by_id", "1.1", "dungeon_select"),
+        ("enter_selected_dungeon", "dungeon.enter_selected", "1.1", "dungeon_select"),
+    ):
+        entry = select_contract(catalog, info, "action", key, version=version, scene=scene, wait_for="accepted")
+        if entry is not None:
+            actions[name] = entry
+    return reads, actions
+
+
 async def room(ctx, p):
-    data = await extension(ctx, "room")
+    data = await semantic_read(ctx, "room")
     identity = data.get("room") or {}
     require((identity.get("dungeonId"), identity.get("mapIndex"), identity.get("visitId"))
             == (p["dungeon_id"], p["map_index"], p["visit_id"]), "Room visit changed", "STALE_CONTEXT")
@@ -41,26 +108,33 @@ def living(rows):
 
 async def current(ctx, _p):
     await sample(ctx, "dungeon")
-    data = await extension(ctx, "room")
+    data = await semantic_read(ctx, "room")
     identity = data.get("room") or {}
     require(all(type(identity.get(k)) is int and identity[k] > 0 for k in ("dungeonId", "mapIndex", "visitId")),
             "Room identity unavailable")
     return done(ctx, "room", dispatched=False, snapshot=data)
 
 
+def require_entry_cost(accepted):
+    require(accepted is True, "Dungeon entry requires accepting unverified cost", "PRECONDITION_FAILED")
+
+
 async def enter(ctx, p):
     request = {"dungeonId": p["dungeon_id"], "difficultyIndex": p["difficulty_index"]}
     state = await sample(ctx, "dungeon_select")
-    menu = await extension(ctx, "dungeon_catalogue")
+    entry_args = request.copy()
+    require_entry_cost(p.get("accept_unverified_cost"))
+    entry_args["acceptUnverifiedCost"] = True
+    menu = await semantic_read(ctx, "dungeon_catalogue")
     require(request in menu.get("candidates", []), "Dungeon or difficulty absent", "PRECONDITION_FAILED")
     if menu.get("selected") != request:
         await submit(ctx, state, "select_dungeon", **request)
-        await wait_for(ctx, lambda: extension(ctx, "dungeon_catalogue"),
+        await wait_for(ctx, lambda: semantic_read(ctx, "dungeon_catalogue"),
                        lambda m: m.get("selected") == request, "Dungeon not selected")
-    await submit(ctx, await sample(ctx, "dungeon_select"), "enter_selected_dungeon", **request)
+    await submit(ctx, await sample(ctx, "dungeon_select"), "enter_selected_dungeon", **entry_args)
     await wait_for(ctx, lambda: ctx.describe(allow_transition=True), lambda d: d["scene"] == "dungeon",
                    "Dungeon scene not observed", 25)
-    data = await extension(ctx, "room")
+    data = await semantic_read(ctx, "room")
     identity = data.get("room") or {}
     require(identity.get("dungeonId") == p["dungeon_id"] and identity.get("mapIndex") == p["first_map"]
             and identity.get("visitId") and data.get("player", {}).get("singlePlayer") is True,
@@ -71,23 +145,20 @@ async def enter(ctx, p):
 async def job(ctx, state, name, origin, **args):
     timeout = min(18000, int((ctx.deadline - monotonic() - 1) * 1000))
     require(timeout > 0, "Insufficient time for a room operation", "DEADLINE_EXCEEDED")
-    started = await command(ctx, state, name, visitId=origin["visitId"], timeoutMs=timeout, **args)
+    expected = {"expectedRunId": origin.get("runId"), "expectedVisitId": origin["visitId"],
+                "expectedMapIndex": origin["mapIndex"], "timeoutMs": timeout}
+    require(type(expected["expectedRunId"]) is int and expected["expectedRunId"] > 0,
+            "Dungeon run identity is unknown")
+    kill = args.pop("kill", False)
     operation = {"clear_room": "clear", "damage_monsters": "damage", "move_room": "move"}[name]
-    number = started.get("operationId")
-    require(type(number) is int and number > 0 and started.get("from") == origin
-            and started.get("operation") == operation, "Unbound room operation", "RESULT_UNKNOWN")
-
-    async def lookup():
-        receipt = await extension(ctx, "room_operation", operationId=number)
-        require(receipt.get("operationId") == number and receipt.get("from") == origin
-                and receipt.get("operation") == operation, "Different room operation", "RESULT_UNKNOWN")
-        return receipt
-
-    final = await wait_for(ctx, lookup, lambda r: r.get("status") != "running",
-                           "Room operation unresolved", timeout / 1000 + 1)
-    require(final.get("status") == "observed" and isinstance(final.get("result"), dict),
-            "Room job unconfirmed. Check settlement before any new action", "RESULT_UNKNOWN")
-    return final["result"]
+    if kill:
+        name, operation = "kill_monsters", "kill"
+    receipt = await submit(ctx, state, "s9a5_" + name, **expected, **args)
+    detail = receipt.get("detail") or {}
+    require(receipt["status"] == "observed" and detail.get("operation") == operation
+            and detail.get("from") == origin and detail.get("released") is True
+            and isinstance(detail.get("result"), dict), "Original room action remains unconfirmed", "RESULT_UNKNOWN")
+    return detail["result"]
 
 
 async def fight(ctx, p):
@@ -96,7 +167,8 @@ async def fight(ctx, p):
     require(before["player"].get("alive") is True, "Player is not alive", "PRECONDITION_FAILED")
     scripted = p.get("scripted", False)
     group = "scriptedEnemies" if scripted else "enemies"
-    require(isinstance(before.get(group), list), "Enemy list unavailable")
+    require(isinstance(before.get(group), list) and (not scripted or before.get("scriptedComplete") is not False),
+            "Enemy list unavailable")
     alive = living(before[group])
     uid = p.get("uid")
     targets = set(alive) if uid is None else {uid}
@@ -116,7 +188,8 @@ async def fight(ctx, p):
             args["kill"] = True
     result = await job(ctx, state, "damage_monsters" if uid is not None else "clear_room", before["room"], **args)
     after = await room(ctx, p)
-    require(isinstance(after.get(group), list), "Missing enemy readback")
+    require(isinstance(after.get(group), list) and (not scripted or after.get("scriptedComplete") is not False),
+            "Missing enemy readback")
     remaining = living(after[group])
     if "damage" in p:
         hits = [h for h in result.get("hits", []) if h.get("uid") == uid]
@@ -135,11 +208,11 @@ async def fight(ctx, p):
 async def move(ctx, p):
     state = await sample(ctx, "dungeon")
     before = await room(ctx, p)
-    exits = [gate for gate in before.get("exits", []) if gate.get("direction") == p["direction"]]
+    exits = [gate for gate in (before.get("exits") or []) if gate.get("direction") == p["direction"]]
     require(before["player"].get("alive") is True and not living(before["enemies"])
             and len(exits) == 1 and isinstance(exits[0].get("to"), list),
             "No unique exit from a cleared room", "PRECONDITION_FAILED")
-    result = await job(ctx, state, "move_room", before["room"], direction=p["direction"], direct=True)
+    result = await job(ctx, state, "move_room", before["room"], direction=p["direction"])
     dest = result.get("to") or {}
     require(result.get("transport") == "native_room_request" and result.get("direction") == p["direction"]
             and dest.get("cell") == exits[0]["to"]
@@ -185,7 +258,7 @@ async def ready_result(ctx, p):
     async def ready():
         nonlocal dismissed
         state = await sample(ctx, "dungeon")
-        panel = await extension(ctx, "dungeon_result", visitId=p["visit_id"])
+        panel = await settlement(ctx, p)
         identity = panel.get("room") or {}
         require(identity.get("mapIndex") == p["map_index"] and identity.get("dungeonId") == p["dungeon_id"]
                 and identity.get("visitId") == p["visit_id"], "Settlement belongs to another visit", "STALE_CONTEXT")
@@ -198,6 +271,13 @@ async def ready_result(ctx, p):
     return await wait_for(ctx, ready, bool, "Result panel is not ready for town return", 30)
 
 
+async def settlement(ctx, p):
+    args = {"expectedVisitId": p["visit_id"]}
+    if "run_id" in p:
+        args["expectedRunId"] = p["run_id"]
+    return await semantic_read(ctx, "dungeon_result", **args)
+
+
 async def settle(ctx, p):
     state = await ready_result(ctx, p)
     await press(ctx, state, "press_binding", bindingId="I84", durationMs=130)
@@ -207,32 +287,37 @@ async def settle(ctx, p):
 
 
 def register(registry):
-    register_behavior(registry, "room", "读取单人房间、敌人、出口和复活窗口", current, {}, "rooms", extensions=("room",))
+    register_behavior(registry, "room", "读取单人房间、敌人、出口和复活窗口", current, {}, "rooms", required_reads=("room",))
     register_behavior(registry, "enter", "按选图候选进入指定难度并核对首房", enter,
                       {"dungeon_id": ID, "difficulty_index": {"type": "integer", "minimum": 0, "maximum": 5},
-                       "first_map": ID}, "rooms", actions=("select_dungeon", "enter_selected_dungeon"),
-                      extensions=("dungeon_catalogue", "room"),
+                       "first_map": ID, "accept_unverified_cost": {"const": True}}, "rooms",
+                      optional=("accept_unverified_cost",), actions=("select_dungeon", "enter_selected_dungeon"),
+                      required_reads=("dungeon_catalogue", "room"),
                       transition=transitions(("dungeon_select", "dungeon_loading"), ("dungeon_select", "dungeon"),
                                              ("dungeon_loading", "dungeon")))
-    job_reads = ("room", "room_operation")
+    job_reads = ("room",)
     register_behavior(registry, "clear_room", "清理隔离单人测试房间并核对原有存活名单", fight, VISIT, "rooms",
-                      actions=("s9a5_clear_room",), extensions=job_reads)
+                      actions=("s9a5_clear_room",), required_reads=job_reads)
     register_behavior(registry, "damage", "对单个当前 UID 扣血或击杀，剧情对象只允许非致死扣血", fight,
                       {**VISIT, "uid": ID, "damage": ID, "kill": {"const": True}, "scripted": {"type": "boolean"}},
-                      "rooms", actions=("s9a5_damage_monsters",), extensions=job_reads,
+                      "rooms", required_reads=job_reads,
                       optional=("damage", "kill", "scripted"),
+                      target_predicate=lambda t: any(a in t.get("actions", ()) for a in
+                                                     ("s9a5_damage_monsters", "s9a5_kill_monsters")),
+                      parameter_requirements=lambda p: {
+                          "action": ("s9a5_kill_monsters" if p.get("kill") is True else "s9a5_damage_monsters",)},
                       validate=lambda p: ("damage" in p) != ("kill" in p) and not (p.get("scripted") and p.get("kill")))
     register_behavior(registry, "move_room", "核对清房和出口后直切至指定地图", move,
                       {**VISIT, "direction": DIRECTION, "next_map": ID}, "rooms", actions=("s9a5_move_room",),
-                      direct=True, extensions=job_reads, transition=transitions(("dungeon", "dungeon")))
+                      direct=True, required_reads=job_reads, transition=transitions(("dungeon", "dungeon")))
     register_behavior(registry, "story_move", "按已验收主线路线核对并推进一房", story_move,
                       {**VISIT, "quest_id": {"enum": list(ROUTES)}}, "story", actions=("s9a5_move_room",),
-                      direct=True, extensions=job_reads, transition=transitions(("dungeon", "dungeon")))
+                      direct=True, required_reads=job_reads, transition=transitions(("dungeon", "dungeon")))
     register_behavior(registry, "revive", "在已核对的倒计时内复活并读回同房存活", revive, VISIT, "recovery",
-                      actions=("key",), extensions=("room",), paths=("input",), release=confirm_release)
+                      actions=("key",), required_reads=("room",), paths=("input",), release=confirm_release)
     to_town = transitions(("dungeon", "town"), ("dungeon", "dungeon_loading"), ("dungeon_loading", "town"))
     register_behavior(registry, "death_return", "观察死亡倒计时后回城，全程不输入", auto_return, VISIT, "recovery",
-                      extensions=("room",), transition=to_town)
+                      required_reads=("room",), transition=to_town)
     register_behavior(registry, "settle", "核对结算阶段后返回城镇", settle, VISIT, "recovery",
-                      actions=("key", "press_binding"), extensions=("dungeon_result",), paths=("input",),
+                      actions=("key", "press_binding"), required_reads=("dungeon_result",), paths=("input",),
                       release=confirm_release, transition=to_town)

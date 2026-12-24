@@ -33,13 +33,17 @@ def group():
     return {
         "driver": {
             "version": "1.0.0",
-            "provides": {"agent_api": ["1.0", "1.1", "1.2"], "driver_api": "1.1"},
+            "provides": {"agent_api": ["1.0", "1.1", "1.2"], "driver_api": "1.1", "dnf_contracts": "1.0"},
             "adapters": ["mock", "signal-garden", "s9a5"],
             "assets": [{"id": "s9a5", "name": "driver-s9a5-windows-x64.zip", "sha256": PACKAGE}],
         },
-        "framework": {"version": "0.1.0", "provides": {"framework_api": "1.0"}},
+        "framework": {"version": "0.1.0", "provides": {"framework_api": "1.0"},
+                      "requires": {"dnf_contracts": "1.0"}},
         "knowledge": {"version": "1.3.0", "provides": {"knowledge_api": "v1", "knowledge_schema": "1.0"}},
-        "content": {"version": "knowledge-2026.12.16.1", "provides": {"knowledge_schema": "1.0"}},
+        "content": {"version": "knowledge-2026.12.16.1", "provides": {"knowledge_schema": "1.0"},
+                    "assets": [{"id": key, "version": version} for key, version in (
+                        ("driver.core", "1.4.0"), ("framework.core", "0.2.0"), ("game.dnf", "1.2.3"),
+                        ("game.signal_garden", "1.0.2"))]},
     }
 
 
@@ -84,6 +88,77 @@ def test_single_component_candidates_and_combined_candidate_are_unique(integrati
     assert list(integration.candidates({}, changed)) == [changed]
 
 
+def test_dnf_candidate_cannot_mix_generations(integration, group):
+    latest = deepcopy(group)
+    del group["driver"]["provides"]["dnf_contracts"]
+    del group["framework"]["requires"]
+    latest["knowledge"]["version"] = "1.4.0"
+    selected = [item for item in integration.candidates(group, latest) if integration.compatible(item)]
+    assert selected == [latest]
+    assert not integration.compatible(group)
+    latest["driver"]["provides"]["dnf_contracts"] = "2.0"
+    assert not integration.compatible(latest)
+
+
+@pytest.mark.parametrize("index,version", [(0, "1.3.2"), (1, "0.1.2"), (2, "1.2.2"), (3, "1.0.1")])
+def test_new_runtime_does_not_recommend_stale_knowledge(integration, group, index, version):
+    group["content"]["assets"][index]["version"] = version
+    assert not integration.compatible(group)
+    group["content"]["assets"].pop(index)
+    assert not integration.compatible(group)
+
+
+def test_framework_clean_keeps_strict_dnf_consumer_requirement(integration):
+    framework = {
+        "component": "framework", "schema_version": "1.0", "version": "0.1.0", "tag": "v0.1.0",
+        "platform": "windows-x64", "commit": "a" * 40, "provides": {"framework_api": "1.0"}, "assets": [],
+        "requires": {"agent_api": "1.2", "knowledge_api": "v1", "knowledge_schema": "1.0"},
+    }
+    historical = integration.clean(framework, "framework")
+    assert "dnf_contracts" not in historical["requires"]
+    framework["requires"]["dnf_contracts"] = "1.0"
+    assert integration.clean(framework, "framework")["requires"] == framework["requires"]
+    for bad in (1, None, True, ["1.0"], "1.0.0"):
+        framework["requires"]["dnf_contracts"] = bad
+        with pytest.raises(ValueError, match="DNF"):
+            integration.clean(framework, "framework")
+
+
+def test_local_rehearses_exact_combination_and_rejects_zero_runs(integration, group, tmp_path, monkeypatch, capsys):
+    catalog = tmp_path / "catalog"
+    stable = catalog / "profiles/mock.json"
+    integration.save(stable, {"components": group})
+    args = ["integration.py", "--catalog", str(catalog)]
+    for kind in group:
+        path = tmp_path / f"{kind}-manifest.json"
+        integration.save(path, {"component": kind})
+        args.extend(["--local", str(path)])
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.setattr(sys, "argv", args)
+    monkeypatch.setattr(integration, "newest", lambda kind, *_: group[kind])
+    mock_zip = tmp_path / "plugin.zip"
+    with integration.ZipFile(mock_zip, "w") as output:
+        output.writestr("driver_s9a5.dll", b"test")
+
+    def materialize(candidate, cache, dest, local):
+        dest.mkdir(parents=True)
+        (dest / group["driver"]["assets"][0]["name"]).write_bytes(mock_zip.read_bytes())
+
+    exercised = []
+    monkeypatch.setattr(integration, "materialize", materialize)
+    monkeypatch.setattr(integration, "exercise", lambda root, item, wheels, prior: exercised.append(item))
+    integration.main()
+    assert exercised == [group]
+    assert "rehearsal passed" in capsys.readouterr().out
+    assert list(catalog.rglob("*.json")) == [stable]
+
+    del group["framework"]["requires"]
+    with pytest.raises(SystemExit) as error:
+        integration.main()
+    assert error.value.code == 1 and exercised == [group]
+    assert "No compatible candidate completed" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("component", "protocol", "invalid"), [
     ("driver", "agent_api", ["1.0", "1.1"]),
     ("driver", "driver_api", "2.0"),
@@ -104,9 +179,20 @@ def test_incompatible_protocols_are_filtered_before_install(
 
     monkeypatch.setattr(integration, "materialize", blocked)
     monkeypatch.setattr(sys, "argv", ["integration.py", "--catalog", str(tmp_path)])
-    integration.main()
+    with pytest.raises(SystemExit) as error:
+        integration.main()
+    assert error.value.code == 1
     assert "Incompatible public contracts" in capsys.readouterr().out
     assert not (tmp_path / "index.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["framework", "driver"])
+def test_signed_report_cannot_follow_a_software_version_change(integration, group, tmp_path, attest, kind):
+    proof = attest()
+    integration.record(tmp_path, group, PLUGIN, proof, "original")
+    group[kind]["version"] = "2.0.0"
+    with pytest.raises(ValueError, match=kind):
+        integration.report_for(group, PLUGIN, tmp_path)
 
 
 def test_missing_attestation_updates_mock_but_preserves_s9a5_and_prior_versions(

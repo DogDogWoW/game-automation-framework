@@ -355,6 +355,13 @@ def mission(home, opt):
             batch["goals"] = [dict(name=name) for name in case.steps]
         if opt.accept_3170:
             batch["goals"][-1]["parameters"] = {"accept_3170": True}
+        if getattr(opt, "accept_unverified_cost", False):
+            from .dev_feedback import registration
+
+            for goal in batch["goals"]:
+                entry = registration(adapter, goal["name"])
+                if entry and "accept_unverified_cost" in entry.descriptor["parameters_schema"]["properties"]:
+                    goal.setdefault("parameters", {})["accept_unverified_cost"] = True
         draft = dict(proposal=proposal, batch=batch, billing=billing, checks=selected["evidence"])
         if case_policy:
             details = case.workflow.review(db, home, opt, deployment(machine, adapter), adapter,

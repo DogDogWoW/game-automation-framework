@@ -8,6 +8,8 @@ from pkgutil import iter_modules
 from game_automation_framework.contracts import ApiFault
 from game_automation_framework.ports import ClientVersion
 from ..state import driver_state_profile
+from ..driver_bindings import bind_modules
+from ..driver_contracts import has_contract_extension, index_contracts
 
 _BUILTIN_ALIASES = {"mock": "fixture", "mock-alt": "fixture_alt"}
 
@@ -35,6 +37,13 @@ def create_version(config: dict, info: dict) -> ClientVersion:
     module = version_module(driver)
     if getattr(module, "FACTORY_VERSION", 1) != 1:
         raise ApiFault("VERSION_MISMATCH", "The installed version adapter uses a different factory contract")
+    missing = [name for name in ("dnf.contracts", "dnf.query") if not has_contract_extension(info, name)]
+    if missing:
+        raise ApiFault("VERSION_MISMATCH", "DNF Driver requires contract and query extensions version 1.0",
+                       {"missing_extensions": missing})
+    catalog = info.get("contracts")
+    if isinstance(catalog, dict) and isinstance(catalog.get("contracts"), list):
+        info = dict(info, _contract_index=index_contracts(catalog["contracts"]))
     session = module.create(config, info)
     if not isinstance(session, ClientVersion):
         raise ApiFault("VERSION_MISMATCH", "The installed version adapter did not create a compatible session")
@@ -42,6 +51,7 @@ def create_version(config: dict, info: dict) -> ClientVersion:
         from ....xui.plugin import definition_source
 
         session = replace(session, xui_definition_source=definition_source)
+    session = bind_modules(session, info, config.get("requested_event_kinds", ()))
     return replace(session, **driver_state_profile(info, session))
 
 
@@ -58,7 +68,3 @@ def register_version_scenarios(registry, drivers):
         register = getattr(module, "register", None)
         if register is not None:
             register(registry)
-
-
-# Compatibility for single-version machine files created before registration.
-LEGACY_DEVELOPMENT_VERSION = "S9A5"
