@@ -1,0 +1,28 @@
+{
+  "payload": {
+    "agent_api": "1.2",
+    "asset_sha256": "df2cb31e264dcbc28a76bfbf4c6a5aea937ac36a98214dbb77f75bf513c38076",
+    "checks": {
+      "agent_api_negotiated": true,
+      "capabilities_declared": true,
+      "client_and_host_initialized": true,
+      "framework_target_matches": true,
+      "identity_matches": true,
+      "instance_discovered": true,
+      "release_plugin_loaded": true,
+      "state_readable": true
+    },
+    "driver_api": "1.1",
+    "driver_version": "2.0.0",
+    "framework_version": "0.2.0",
+    "game_version": "S9A5",
+    "host": "GameNative (SPV1)",
+    "host_sha256": "7e89fe8ab0e6b26ef5b785c4d25b18e8c5448c8520a33538d591d307aed58a86",
+    "platform": "windows-x64",
+    "plugin_sha256": "36770b79cd9b373875be914a7e0c033b0c7512a72d07a51a0266e3c2cf07e9dc",
+    "schema_version": "1.0",
+    "tool_version": "1.0.0",
+    "verified_at": "2026-12-24T10:21:43Z"
+  },
+  "signature": "TRxe22M3zuGhwOXjBx9AQjIvaPisAoqOqMfY1PBbqoINIbk/0I9JJJI96c/j+Bn8LRl+hZ1F3uqMWagy5Ka9Ag=="
+}

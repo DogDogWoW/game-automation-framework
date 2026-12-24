@@ -1,21 +1,24 @@
 {
   "profiles": {
     "mock": {
-      "latest": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536",
+      "latest": "8084fd49f02505234944e7951c5f3cb7a200eedfd57bd7e35f36a3c408eedaae",
       "versions": {
-        "0.1.0": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536"
+        "0.1.0": "82e4c94a0eccfdbc98128874270deda2f8efa2362773f740f945c0e84b798536",
+        "0.2.0": "8084fd49f02505234944e7951c5f3cb7a200eedfd57bd7e35f36a3c408eedaae"
       }
     },
     "s9a5": {
-      "latest": "53d29b37a0f821cc52a5700c3e5de33b1b9e0992c14a7bdbcb4471d3869db83e",
+      "latest": "2382545a01084a5c8e21f4a6bed5be863c1739a9b75b41db13604dce95c0b5bc",
       "versions": {
-        "0.1.0": "53d29b37a0f821cc52a5700c3e5de33b1b9e0992c14a7bdbcb4471d3869db83e"
+        "0.1.0": "53d29b37a0f821cc52a5700c3e5de33b1b9e0992c14a7bdbcb4471d3869db83e",
+        "0.2.0": "2382545a01084a5c8e21f4a6bed5be863c1739a9b75b41db13604dce95c0b5bc"
       }
     },
     "signal-garden": {
-      "latest": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84",
+      "latest": "98039f73cb7632556d220e91c7aad7a04caeb313f8d1c963949cf1c650dd61ed",
       "versions": {
-        "0.1.0": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84"
+        "0.1.0": "60a5c0f6757ef9a09676492d6f84921d15cef2078ba561d70979d9da2be77b84",
+        "0.2.0": "98039f73cb7632556d220e91c7aad7a04caeb313f8d1c963949cf1c650dd61ed"
       }
     }
   },
